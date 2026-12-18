@@ -1,0 +1,75 @@
+[package]
+name = "winotch"
+version = "0.1.0"
+edition = "2021"
+description = "A MacBook-style notch for Windows"
+license = "MIT"
+repository = "https://github.com/lucif3r-d3vil/winotch"
+readme = "README.md"
+
+[dependencies]
+serde_json = "1"
+windows-core = "0.58"
+winreg = "0.52"
+# phone link (KDE Connect protocol)
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
+x509-parser = "0.16"
+sha2 = "0.10"
+getrandom = "0.2"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+    "implement",
+    "Foundation",
+    "Foundation_Collections",
+    "Foundation_Numerics",
+    "Media",
+    "Media_Control",
+    "Storage_Streams",
+    "Web_Http",
+    "Web_Http_Headers",
+    "ApplicationModel_Appointments",
+    "Devices_Radios",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Imaging",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_XboxController",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_System_WinRT",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_Security", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_Storage_FileSystem", "Win32_Media_MediaFoundation", "Win32_System_Performance", "Win32_System_Diagnostics_Debug",
+]
+
+[build-dependencies]
+embed-resource = "2.5"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

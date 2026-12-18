@@ -1,0 +1,131 @@
+//! Small helpers: logging, wake-up of the UI thread, time formatting, URL handling.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, SYSTEMTIME, WPARAM};
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_APP};
+
+pub const WM_WAKE: u32 = WM_APP + 1;
+pub static UI_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Ask the UI thread to redraw (services call this after changing state).
+pub fn wake() {
+    let h = UI_HWND.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe { let _ = PostMessageW(HWND(h as _), WM_WAKE, WPARAM(0), LPARAM(0)); }
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+    let p = PathBuf::from(base).join("Winotch");
+    let _ = std::fs::create_dir_all(&p);
+    p
+}
+
+pub fn log(msg: &str) {
+    let p = data_dir().join("winotch.log");
+    if let Ok(meta) = std::fs::metadata(&p) {
+        if meta.len() > 512 * 1024 { let _ = std::fs::remove_file(&p); }
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "[{}] {}", now_clock(), msg);
+    }
+}
+
+pub fn now_filetime() -> i64 {
+    unsafe {
+        let ft = GetSystemTimeAsFileTime();
+        ((ft.dwHighDateTime as i64) << 32) | ft.dwLowDateTime as i64
+    }
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// UTC FILETIME -> local SYSTEMTIME
+pub fn local_from_filetime(ft: i64) -> SYSTEMTIME {
+    unsafe {
+        let f = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
+        let mut utc = SYSTEMTIME::default();
+        let mut local = SYSTEMTIME::default();
+        let _ = FileTimeToSystemTime(&f, &mut utc);
+        let _ = SystemTimeToTzSpecificLocalTime(None, &utc, &mut local);
+        local
+    }
+}
+
+pub fn local_now() -> SYSTEMTIME { local_from_filetime(now_filetime()) }
+
+/// Day number of a (local) SYSTEMTIME, for comparing calendar days.
+pub fn day_number(st: &SYSTEMTIME) -> i64 {
+    let mut d = *st;
+    d.wHour = 0; d.wMinute = 0; d.wSecond = 0; d.wMilliseconds = 0;
+    let mut ft = FILETIME::default();
+    unsafe { let _ = SystemTimeToFileTime(&d, &mut ft); }
+    let v = ((ft.dwHighDateTime as i64) << 32) | ft.dwLowDateTime as i64;
+    v / 864_000_000_000
+}
+
+pub const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+pub fn clock12(h: u16, m: u16) -> String {
+    let (hh, ap) = match h { 0 => (12, "AM"), 1..=11 => (h, "AM"), 12 => (12, "PM"), _ => (h - 12, "PM") };
+    format!("{}:{:02} {}", hh, m, ap)
+}
+
+pub fn now_clock() -> String {
+    let t = local_now();
+    clock12(t.wHour, t.wMinute)
+}
+
+pub fn mmss(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+pub fn ago(unix: u64) -> String {
+    let d = unix_now().saturating_sub(unix);
+    if d < 60 { "now".into() } else if d < 3600 { format!("{}m", d / 60) } else if d < 86400 { format!("{}h", d / 3600) } else { format!("{}d", d / 86400) }
+}
+
+pub fn ago_filetime(ft: i64) -> String {
+    let secs = ((now_filetime() - ft) / 10_000_000).max(0) as u64;
+    ago(unix_now() - secs)
+}
+
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+pub fn open(target: &str) {
+    unsafe {
+        ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+pub fn truncate(s: &str, max: usize) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() <= max { s } else { s.chars().take(max - 1).collect::<String>() + "\u{2026}" }
+}
+
+pub fn init_mta() {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+}

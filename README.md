@@ -1,29 +1,122 @@
+<div align="center">
+
+<img src="docs/icon.png" width="112" alt="Winotch icon">
+
 # Winotch
 
-A MacBook-style notch for Windows, written in Rust. It hides at the top of the screen and springs open when your cursor touches the top edge.
+**A MacBook-style notch for Windows.** Music, notifications, Claude Code agents and your Android phone, one flick of the cursor away.
 
-## Features
+[![Build](https://github.com/lucif3r-d3vil/winotch/actions/workflows/build.yml/badge.svg)](https://github.com/lucif3r-d3vil/winotch/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/lucif3r-d3vil/winotch?color=7c5cff)](https://github.com/lucif3r-d3vil/winotch/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/lucif3r-d3vil/winotch/total?color=ec4899)](https://github.com/lucif3r-d3vil/winotch/releases)
+![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?logo=windows11&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-native-dea584?logo=rust&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
 
-- **Now Playing**: album art, title, synced lyrics, a seekable progress bar and controls for anything that plays media (Spotify, browsers, VLC...). There is a live spectrum in the closed notch.
-- **Volume and media keys**: Winotch's own volume pop-up replaces Windows' flyout (you can turn this off in the tray menu).
-- **Alerts**: Windows notifications, plus your phone's notifications with **inline replies**.
-- **Clipboard history**: your last 15 copies. Copies that password managers mark as private are skipped, and history lives in memory only.
-- **Claude Code agents**: see your sessions working, needing you or finished. Allow or Deny permission prompts, answer Claude's multiple-choice questions and, optionally, type a follow-up when it finishes, all from the notch.
-- **Phone link**: pair an Android phone through the free [KDE Connect](https://kdeconnect.kde.org/) app to share notifications (with replies), files, links, clipboard and music in both directions, see the phone's battery, or ring the phone.
-- **More**: file shelf (drag files onto the notch, drag them out later), timer and Pomodoro focus mode, system stats, webcam mirror, quick toggles (Wi-Fi, Bluetooth, dark mode, mic...), Bluetooth device batteries, mic and camera privacy dots, calendar with a Join button for Teams, Meet, Zoom and Webex.
-- **Themes**: Auto, Dark, Light, Translucent, Glass and Frost (real background blur), plus six accent colours.
+[**⬇ Download**](https://github.com/lucif3r-d3vil/winotch/releases/latest) · [Features](#-features) · [Install](#-install) · [Privacy](#-privacy-and-security) · [Build](#-build-from-source)
 
-## Install
+<br>
+
+<img src="docs/screenshots/home.png" width="720" alt="Winotch open on the Home tab: album art, synced lyrics, playback controls and a week calendar">
+
+</div>
+
+<br>
+
+Winotch hides at the top of your screen and springs open, with a Mac-style animation, when the cursor touches the top edge. It's a single native Rust exe (about 3 MB, ~50 MB of memory, close to 0% CPU when idle): no Electron, no runtime, no Rainmeter.
+
+## ✨ Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🎵 Now Playing
+Album art, **synced lyrics**, a seekable progress bar, shuffle and repeat for anything that plays media: Spotify, browsers, VLC... A live spectrum dances in the closed notch.
+
+</td>
+<td width="50%" valign="top">
+
+### 🔔 Alerts
+Windows notifications and your **phone's notifications** in one list. Hover a WhatsApp or SMS message and reply right from the notch.
+
+</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/compact.png" alt="Closed notch with now-playing art"></td>
+<td><img src="docs/screenshots/alerts.png" alt="Alerts tab with phone and PC notifications"></td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### ✳️ Claude Code agents
+See every session working, waiting on you or finished. **Allow or Deny** tool use, answer Claude's multiple-choice questions, or type a follow-up, without leaving what you're doing.
+
+</td>
+<td width="50%" valign="top">
+
+### 📱 Phone link
+Pair an Android phone through the free **KDE Connect** app: files, links, clipboard and music both ways, the phone's battery, and *Ring phone*.
+
+</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/agents.png" alt="Agents tab with a permission prompt and running sessions"></td>
+<td><img src="docs/screenshots/phone.png" alt="Phone section with a paired phone and a file drop zone"></td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🎛️ Controls
+Wi-Fi, Bluetooth, Airplane, Focus, mic, dark mode and sound toggles, a volume slider, and the battery of your Bluetooth headphones, controllers and mice.
+
+</td>
+<td width="50%" valign="top">
+
+### 🎨 Themes
+Auto, Dark, Light, Translucent, **Glass** and **Frost** (real background blur, clipped to the notch's curves), plus six accent colours.
+
+</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/controls.png" alt="Controls with quick toggles and device batteries"></td>
+<td><img src="docs/screenshots/theme.png" alt="Theme picker with the Glass theme selected"></td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 📋 Clipboard history
+Your last 15 copies, one click to paste. Copies that password managers mark as private are skipped, and the history lives in memory only.
+
+</td>
+<td width="50%" valign="top">
+
+### 🔊 Volume and banners
+Winotch's own volume pop-up replaces Windows' flyout, and notifications drop out of the notch as banners.
+
+</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/clipboard.png" alt="Clipboard history"></td>
+<td><img src="docs/screenshots/banner.png" alt="A message banner dropping from the notch"><br><img src="docs/screenshots/hud.png" alt="Volume pop-up in the notch"></td>
+</tr>
+</table>
+
+**And also:** 🗂️ a file shelf (drag files onto the notch, drag them out later) · ⏱️ timer and Pomodoro focus mode · 📊 CPU, GPU, RAM and disk stats · 📷 webcam mirror · 🟢 mic and camera privacy dots · 📅 calendar with a *Join* button for Teams, Meet, Zoom and Webex · ⬇️ download progress · ⌨️ **Ctrl+Alt+N** to open it, scroll on the notch for volume · 🎮 hides itself in fullscreen games.
+
+## ⬇ Install
 
 1. Download `winotch.exe` from the [latest release](https://github.com/lucif3r-d3vil/winotch/releases/latest).
 2. Put it somewhere permanent, for example `%LOCALAPPDATA%\Programs\Winotch\`. If you connect Claude Code, its hooks point at this path.
 3. Double-click it. Winotch lives in the tray; hover the top-centre edge of the screen (or press **Ctrl+Alt+N**) to open the notch.
 
-The exe is not code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"*. Click **More info → Run anyway**. You can also build it yourself (see below).
+> [!TIP]
+> The exe is not code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"*. Click **More info → Run anyway**. You can also build it yourself (see below).
 
-**Requirements:** Windows 11. Windows 10 (version 2004 or later) should work but is untested.
+> [!NOTE]
+> **Requirements:** Windows 11. Windows 10 (version 2004 or later) should work but is untested.
 
-### Optional features (all off until you turn them on)
+### ⚙️ Optional features (all off until you turn them on)
 
 | Feature | Where | What it changes |
 |---|---|---|
@@ -33,14 +126,14 @@ The exe is not code-signed yet, so Windows SmartScreen may say *"Windows protect
 | Phone link | More → Phone → *Turn on phone link* | Listens on your local network (TCP/UDP 1714–1764). Windows may ask you to allow it on private networks |
 | Send copies to the phone | More → Phone | Sends what you copy on the PC to the paired phone |
 
-### Phone link setup
+### 📱 Phone link setup
 
 1. Install **KDE Connect** on your Android phone (Play Store or F-Droid).
 2. Be on the same Wi-Fi as the PC. On Tailscale, use *Add devices by IP* in the app with the PC's address shown in Winotch.
 3. Turn on the phone link in Winotch (More → Phone), then pair from the app or from Winotch and accept on the other side.
 4. For notifications and phone music, allow KDE Connect **Notification access** in the app's settings on the phone.
 
-## Privacy and security
+## 🔒 Privacy and security
 
 Winotch runs locally. It has no telemetry, no accounts and no cloud.
 
@@ -57,11 +150,11 @@ Antivirus software can flag Winotch heuristically, because it combines a keyboar
 
 Found a security problem? Please open a [private security advisory](https://github.com/lucif3r-d3vil/winotch/security/advisories/new) rather than a public issue.
 
-## Uninstall
+## 🗑️ Uninstall
 
 Tray menu → **Uninstall Winotch...** removes the Claude Code hooks, the startup entry, the phone-link firewall rules (if any) and all of Winotch's data. Then delete `winotch.exe`.
 
-## Build from source
+## 🔨 Build from source
 
 You need Rust (stable, MSVC toolchain) and the Visual Studio Build Tools with the C++ workload and a Windows SDK.
 
@@ -73,12 +166,12 @@ cargo build --release
 
 The exe is `target\release\winotch.exe`, and it has no other runtime files (fonts and icon are built in).
 
-## Credits
+## 🙏 Credits
 
 - [Inter](https://github.com/rsms/inter) typeface, SIL Open Font License 1.1 ([`assets/OFL-Inter.txt`](assets/OFL-Inter.txt)).
 - Phone link speaks the [KDE Connect](https://invent.kde.org/network/kdeconnect-meta) protocol. Winotch is not affiliated with KDE.
 - Synced lyrics from [LRCLIB](https://lrclib.net).
 
-## License
+## 📄 License
 
 [MIT](LICENSE)

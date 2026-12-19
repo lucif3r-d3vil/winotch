@@ -41,8 +41,8 @@ enum Act {
     Battery, BatteryLow(u8), BatteryFull, NotifSettings,
     Field(Fid), CalAdd, CalRemove(usize), CalRefresh,
     Meeting, Speech(u8), NotesBy(Option<ai::Provider>), SaveField, ClearKey, OpenNotes,
-    Weather, City, Units(bool), Rain, Shots, ShotsKeep(u8),
-    PhoneLink, PhoneClip, PhoneUnpair(String),
+    Weather, City, Units(bool), Rain, Shots, ShotsKeep(u8), CmdKey(u8), Currency,
+    PhoneLink, PhoneClip, PhoneCalls, PhoneUnpair(String),
     ClaudeConnect, ClaudeReply,
     Updates, Download, Repo, DataFolder, Uninstall,
 }
@@ -247,6 +247,8 @@ impl Prefs {
             Act::Units(f) => { weather::FAHRENHEIT.store(f, Ordering::Relaxed); settings::save(); weather::changed(); }
             Act::Rain => flip(&weather::RAIN_ALERTS),
             Act::Shots => flip(&screenshots::ENABLED),
+            Act::CmdKey(k) => { crate::command::HOTKEY.store(k, Ordering::Relaxed); settings::save(); util::post_main(util::WM_HOTKEYS); }
+            Act::Currency => flip(&crate::command::CURRENCY),
             Act::ShotsKeep(n) => { screenshots::KEEP.store(n, Ordering::Relaxed); settings::save(); }
             Act::CalAdd => { self.fid = Fid::Calendar; self.add_calendar(); }
             Act::CalRemove(i) => {
@@ -262,6 +264,7 @@ impl Prefs {
                 if on { phone::spawn(); } else { self.note = Some(("The phone link closes the next time Winotch starts".into(), false)); }
             }
             Act::PhoneClip => flip(&phone::CLIP_SYNC),
+            Act::PhoneCalls => flip(&phone::CALLS_TEXTS),
             Act::PhoneUnpair(id) => kdc::unpair(&id),
             Act::ClaudeConnect => tray::connect_claude(self.hwnd),
             Act::ClaudeReply => { if agents::hooks_installed() { flip(&settings::CLAUDE_REPLY); } }
@@ -384,7 +387,7 @@ impl Prefs {
     }
 
     fn extras(&mut self, x0: f32, cw: f32) {
-        let mut y = self.heading(x0, "Weather & screenshots", "");
+        let mut y = self.heading(x0, "Weather, screenshots & more", "");
         let on = weather::ENABLED.load(Ordering::Relaxed);
         y = self.toggle_row(x0, cw, y, "Weather on Home", "From Open-Meteo: free, no account, about one request every 30 minutes", Act::Weather, on, true);
         let place = weather::PLACE.lock().unwrap().clone();
@@ -405,6 +408,8 @@ impl Prefs {
         let keep = screenshots::KEEP.load(Ordering::Relaxed);
         let opts = vec![(Act::ShotsKeep(5), "Last 5".to_string()), (Act::ShotsKeep(10), "Last 10".to_string()), (Act::ShotsKeep(0), "All".to_string())];
         if shots { self.segmented(&opts, match keep { 5 => 0, 10 => 1, _ => 2 }, x0 + cw - 16.0, y + 16.0); }
+        y += 70.0;
+        self.toggle_row(x0, cw, y, "Currency in the command bar", "\u{201C}100 usd in inr\u{201D}: ECB rates, fetched once a day when used", Act::Currency, crate::command::CURRENCY.load(Ordering::Relaxed), true);
     }
 
     fn add_calendar(&mut self) {
@@ -612,6 +617,11 @@ impl Prefs {
         let kw = self.gfx.text_width("Ctrl + Alt + N", 12.5, 600) + 24.0;
         self.gfx.rrect(x0 + cw - 16.0 - kw, y + 17.0, kw, 28.0, 8.0, chip());
         self.gfx.text("Ctrl + Alt + N", x0 + cw - 16.0 - kw, y + 17.0, kw, 28.0, 12.5, 600, ink(), Align::Center);
+        y += 70.0;
+        let busy = crate::command::HOTKEY_BUSY.load(Ordering::Relaxed);
+        self.row_w(x0, cw, y, 62.0, "Command bar", if busy { "Taken by another app. Pick another" } else { "Apps, files, sums and conversions" }, false, 200.0);
+        let opts: Vec<(Act, String)> = crate::command::HOTKEYS.iter().enumerate().map(|(i, s)| (Act::CmdKey(i as u8), s.to_string())).collect();
+        self.segmented(&opts, crate::command::HOTKEY.load(Ordering::Relaxed) as usize, x0 + cw - 16.0, y + 16.0);
     }
 
     fn appearance(&mut self, x0: f32, cw: f32) {
@@ -714,6 +724,7 @@ impl Prefs {
         let on = settings::PHONE_LINK.load(Ordering::Relaxed);
         y = self.toggle_row(x0, cw, y, "Phone link", "Listens on your local network (ports 1714\u{2013}1764). Only paired phones get in", Act::PhoneLink, on, true);
         y = self.toggle_row(x0, cw, y, "Send my copies to the phone", "Whatever you copy on this PC lands on the phone's clipboard", Act::PhoneClip, phone::CLIP_SYNC.load(Ordering::Relaxed), on);
+        y = self.toggle_row(x0, cw, y, "Calls and text messages", "Incoming calls in the notch, and your SMS conversations. Needs Phone and SMS access in KDE Connect", Act::PhoneCalls, phone::CALLS_TEXTS.load(Ordering::Relaxed), on);
         let phones = state::with(|st| st.phones.clone());
         let paired: Vec<_> = phones.iter().filter(|p| p.paired).collect();
         self.gfx.text("Paired devices", x0, y + 4.0, 200.0, 20.0, 13.0, 600, grey(), Align::Left);

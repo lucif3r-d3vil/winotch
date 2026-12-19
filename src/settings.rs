@@ -30,6 +30,8 @@ pub fn load() {
     crate::battery::FULL.store(v.get("battery_full").and_then(|b| b.as_bool()).unwrap_or(true), Ordering::Relaxed);
     crate::battery::LOW.store(v.get("battery_low").and_then(|b| b.as_u64()).unwrap_or(20).clamp(5, 50) as u8, Ordering::Relaxed);
     *crate::ics::LINKS.lock().unwrap() = v.get("calendars").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|s| s.as_str()).filter_map(crate::ics::normalize).collect()).unwrap_or_default();
+    crate::command::HOTKEY.store(v.get("command_hotkey").and_then(|b| b.as_u64()).unwrap_or(1).min(3) as u8, Ordering::Relaxed);
+    crate::command::CURRENCY.store(v.get("currency").and_then(|b| b.as_bool()).unwrap_or(false), Ordering::Relaxed);
     crate::screenshots::ENABLED.store(v.get("screenshots").and_then(|b| b.as_bool()).unwrap_or(true), Ordering::Relaxed);
     crate::screenshots::KEEP.store(v.get("screenshots_keep").and_then(|b| b.as_u64()).unwrap_or(10).min(50) as u8, Ordering::Relaxed);
     crate::weather::ENABLED.store(v.get("weather").and_then(|b| b.as_bool()).unwrap_or(false), Ordering::Relaxed);
@@ -50,6 +52,7 @@ pub fn load() {
             Some((*p, e.get("key").and_then(|k| k.as_str()).unwrap_or("").to_string(), e.get("model").and_then(|k| k.as_str()).unwrap_or("").to_string()))
         }).collect();
     }
+    crate::phone::CALLS_TEXTS.store(v.get("phone_calls_texts").and_then(|b| b.as_bool()).unwrap_or(true), Ordering::Relaxed);
     crate::phone::CLIP_SYNC.store(v.get("phone_clipboard").and_then(|b| b.as_bool()).unwrap_or(false), Ordering::Relaxed);
     if let Some(t) = v.get("theme").and_then(|t| t.as_str()).and_then(theme::by_name) { theme::set_theme(t); }
     if let Some(a) = v.get("accent").and_then(|t| t.as_str()) {
@@ -62,6 +65,7 @@ pub fn save() {
         "replace_volume_osd": REPLACE_VOLUME_OSD.load(Ordering::Relaxed),
         "theme": theme::name(theme::chosen()),
         "phone_clipboard": crate::phone::CLIP_SYNC.load(Ordering::Relaxed),
+        "phone_calls_texts": crate::phone::CALLS_TEXTS.load(Ordering::Relaxed),
         "phone_link": PHONE_LINK.load(Ordering::Relaxed),
         "claude_reply": CLAUDE_REPLY.load(Ordering::Relaxed),
         "accent": theme::ACCENTS[theme::accent_index()].0,
@@ -72,6 +76,8 @@ pub fn save() {
         "battery_low": crate::battery::LOW.load(Ordering::Relaxed),
         "calendars": crate::ics::LINKS.lock().unwrap().clone(),
         "screenshots": crate::screenshots::ENABLED.load(Ordering::Relaxed),
+        "command_hotkey": crate::command::HOTKEY.load(Ordering::Relaxed),
+        "currency": crate::command::CURRENCY.load(Ordering::Relaxed),
         "screenshots_keep": crate::screenshots::KEEP.load(Ordering::Relaxed),
         "weather": crate::weather::ENABLED.load(Ordering::Relaxed),
         "weather_rain": crate::weather::RAIN_ALERTS.load(Ordering::Relaxed),

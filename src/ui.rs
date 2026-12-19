@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::{Align, Font, Gfx, C};
 use crate::state::{self, AgentState, Banner, DevKind, HudKind};
-use crate::{kdc, mixer, phone, backdrop, agents, audio, clipboard, downloads, keys, media, mirror, notif, settings, shelf, stats, timer, toggles, tray, util};
+use crate::{command, kdc, mixer, phone, backdrop, agents, audio, clipboard, downloads, keys, media, mirror, notif, settings, shelf, stats, timer, toggles, tray, util};
 use crate::state::Phase;
 use crate::theme::{self, accent, fill, grey, grey2, ground, ink};
 
@@ -71,7 +71,8 @@ const MORE_LABELS: [&str; 7] = ["Phone", "Controls", "Shelf", "Timer", "Stats", 
 
 #[derive(Clone, PartialEq, Debug)]
 enum Action {
-    Tab(Tab), Toggle, Next, Prev, Shuffle, Repeat, Seek, Volume,
+    Tab(Tab), Toggle, Next, Prev, Shuffle, Repeat, Seek, Volume, CmdRun(usize), MuteRinger,
+    PhoneView(bool), SmsOpen(i64), SmsNew, SmsTo(String),
     Wifi, Bt, Airplane, Mic, Dark, Mute,
     Approve(String, bool), ClearNotifs, Open(String), BannerClick,
     ShelfItem(usize), ShelfRemove(usize), ShelfClear,
@@ -104,9 +105,18 @@ enum Field {
     Other(String),
     /// reply to a phone notification (notification key)
     Phone(String),
+    /// the command bar's search box
+    Command,
+    /// a text message in a conversation (thread id; 0 = new conversation)
+    Sms(i64),
+    /// who a new text message goes to
+    SmsTo,
 }
 
-struct Input { field: Field, text: Vec<char>, caret: usize }
+/// Command bar state: results for the text typed, and which one Enter runs.
+struct CmdBar { items: Vec<command::Item>, sel: usize, key: (String, u64) }
+
+struct Input { field: Field, text: Vec<char>, caret: usize, all: bool }
 
 /// Progress through a set of Claude questions.
 struct Quiz { id: String, idx: usize, answers: Vec<String>, sel: Vec<usize> }
@@ -148,6 +158,12 @@ struct App {
     prev_fg: HWND,
     high_surrogate: Option<u16>,
     quiz: Option<Quiz>,
+    cmd: Option<CmdBar>,
+    /// Phone section shows text messages
+    messages: bool,
+    sms_thread: Option<i64>,
+    /// recipient of a new message (number)
+    sms_to: Option<String>,
 }
 
 static mut APP: Option<Box<App>> = None;
@@ -187,11 +203,13 @@ pub fn run() {
             hits: Vec::new(), mouse: (-1.0, -1.0), mouse_in: false, pressed: None, press_at: (0.0, 0.0), drag: None,
             last: Instant::now(), t: 0.0, dirty: true, banner_clicked: false,
             last_vol_send: Instant::now(), fullscreen_checked: Instant::now() - Duration::from_secs(5), more: Tab::Controls,
-            input: None, focused: false, apps_view: false, prev_fg: HWND::default(), high_surrogate: None, quiz: None,
+            input: None, focused: false, apps_view: false, prev_fg: HWND::default(), high_surrogate: None, quiz: None, cmd: None, messages: false, sms_thread: None, sms_to: None,
         }));
         place();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'N' as u32);
+        command::register_hotkey(hwnd);
+        command::refresh();
         tray::add(hwnd);
         shelf::register(hwnd);
         keys::install();
@@ -256,6 +274,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(a) = app() {
                 if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
                     a.focused = false;
+                    // the command bar closes when you click away
+                    if a.cmd.is_some() { a.close_command(false); }
                     // clicked elsewhere: keep a half-typed reply, drop an empty box
                     if a.input.as_ref().map(|i| i.text.is_empty()).unwrap_or(false) { a.input = None; }
                     a.dirty = true;
@@ -266,7 +286,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let d = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0;
             audio::send(audio::Cmd::Nudge(d * 0.02));
         }
-        WM_HOTKEY => { if let Some(a) = app() { a.pinned = !a.pinned; a.expanded = a.pinned; a.dirty = true; } }
+        WM_HOTKEY => { if let Some(a) = app() {
+            if wp.0 == 2 { if a.cmd.is_some() { a.close_command(true); } else { a.open_command(); } }
+            else { if a.cmd.is_some() { a.close_command(true); } a.pinned = !a.pinned; a.expanded = a.pinned; a.dirty = true; }
+        } }
+        util::WM_HOTKEYS => command::register_hotkey(hwnd),
         util::WM_WAKE => { if let Some(a) = app() { a.dirty = true; } }
         WM_CLIPBOARDUPDATE => clipboard::on_update(hwnd),
         tray::WM_TRAY => { tray::on_message(hwnd, lp); }
@@ -315,11 +339,15 @@ impl App {
             Mode::Compact => {
                 let busy = st.media.playing || !st.approvals.is_empty() || st.agents.iter().any(|a| a.state != AgentState::Done)
                     || st.timer.is_some() || !st.downloads.is_empty() || !st.transfers.is_empty() || phone_playing(st)
-                    || st.meeting.is_some() || st.recording.is_some() || st.notes_status.is_some();
+                    || st.meeting.is_some() || st.recording.is_some() || st.notes_status.is_some() || st.call.is_some();
                 (if busy { 296.0 } else { 150.0 }, 32.0, 11.0)
             }
             Mode::Banner => (450.0, 80.0, 26.0),
             Mode::Hud => (340.0, 36.0, 14.0),
+            Mode::Expanded if self.cmd.is_some() => {
+                let rows = self.cmd.as_ref().map(|c| c.items.len()).unwrap_or(0).max(1) as f32;
+                (620.0, (64.0 + rows * 40.0 + 10.0).min(WIN_H - 4.0), 26.0)
+            }
             Mode::Expanded => {
                 let h = match self.tab {
                     Tab::Home => 212.0,
@@ -332,7 +360,7 @@ impl App {
                     Tab::Stats => 236.0,
                     Tab::Mirror => 268.0,
                     Tab::Theme => 228.0,
-                    Tab::Phone => 240.0,
+                    Tab::Phone => if self.messages { 300.0 } else { 240.0 },
                 };
                 (700.0, h, 32.0)
             }
@@ -367,7 +395,9 @@ impl App {
         }
         if !self.expanded {
             let near_top = at_top && (cx - mid).abs() < half.max(130.0) + 8.0;
-            let on_pill = self.h.x > 10.0 && cy >= 0.0 && cy <= self.h.x && (cx - mid).abs() <= half;
+            // banners with buttons (a call, a meeting) stay put under the pointer so the buttons can be pressed
+            let has_buttons = self.mode == Mode::Banner && state::with(|st| matches!(st.banner, Some((Banner::Meeting(_) | Banner::Call(_), _))));
+            let on_pill = !has_buttons && self.h.x > 10.0 && cy >= 0.0 && cy <= self.h.x && (cx - mid).abs() <= half;
             if (near_top || on_pill) && self.drag.is_none() && (!fullscreen || on_pill) {
                 let since = *self.hover_since.get_or_insert(now);
                 let delay = if near_top { 60 } else { 220 };
@@ -393,14 +423,15 @@ impl App {
         // ---- mode
         let mut st = state::STATE.lock().unwrap_or_else(|e| e.into_inner());
         let hud = st.hud.map(|(_, t)| t.elapsed() < Duration::from_millis(1700)).unwrap_or(false);
-        let life = |b: &Banner| Duration::from_millis(if matches!(b, Banner::Meeting(_)) { 30_000 } else { 5200 });
+        let life = |b: &Banner| Duration::from_millis(match b { Banner::Meeting(_) => 30_000, Banner::Call(_) => 45_000, _ => 5200 });
         let banner = !self.banner_clicked && st.banner.as_ref().map(|(b, t)| t.elapsed() < life(b)).unwrap_or(false);
         if st.banner.as_ref().map(|(b, t)| t.elapsed() > life(b)).unwrap_or(true) {
             self.banner_clicked = false;
             if !st.queued.is_empty() { st.next_banner(); }
         }
         let compact = st.approvals.iter().any(|a| a.blocking()) || st.media.playing || st.agents.iter().any(|a| a.state != AgentState::Done) || st.privacy.any()
-            || st.timer.is_some() || !st.downloads.is_empty() || !st.transfers.is_empty() || phone_playing(&st);
+            || st.timer.is_some() || !st.downloads.is_empty() || !st.transfers.is_empty() || phone_playing(&st)
+            || st.meeting.is_some() || st.recording.is_some() || st.notes_status.is_some() || st.call.is_some();
         let mode = if self.expanded { Mode::Expanded }
             else if hud { Mode::Hud }
             else if fullscreen { Mode::Hidden }
@@ -455,6 +486,7 @@ impl App {
                     Banner::Info { open: None, .. } => Tab::Timer,
                     Banner::Info { .. } => self.tab,
                     Banner::Meeting(_) => Tab::Home,
+                    Banner::Call(_) => { self.more = Tab::Phone; Tab::Phone }
                 };
             }
         } else if self.tab == Tab::Alerts || self.tab == Tab::Agents {
@@ -598,6 +630,12 @@ impl App {
             Action::ControlsView(apps) => { self.apps_view = apps; if apps { mixer::want(); } }
             Action::AppMute(i) => { if let Some(k) = state::with(|st| st.mixer.get(i).map(|m| m.key.clone())) { mixer::send(mixer::Cmd::Mute(k)); } }
             Action::Field(f) => self.focus_field(f),
+            Action::CmdRun(i) => self.run_command(i),
+            Action::MuteRinger => phone::mute_ringer(),
+            Action::PhoneView(m) => { self.messages = m; if m { self.sms_thread = state::with(|st| st.sms_threads.first().map(|t| t.id)); if let Some(t) = self.sms_thread { phone::open_thread(t); } } }
+            Action::SmsOpen(id) => { self.sms_thread = Some(id); self.sms_to = None; phone::open_thread(id); if matches!(&self.input, Some(Input { field: Field::Sms(_), .. })) { self.input = None; } }
+            Action::SmsNew => { self.sms_thread = None; self.sms_to = None; self.focus_field(Field::SmsTo); }
+            Action::SmsTo(n) => { self.sms_to = Some(n); self.focus_field(Field::Sms(0)); }
             Action::PhonePair(id) => kdc::request_pair(&id),
             Action::PhoneAccept(id) => kdc::accept_pair(&id),
             Action::PhoneReject(id) => kdc::reject_pair(&id),
@@ -636,7 +674,7 @@ impl App {
 
     fn focus_field(&mut self, f: Field) {
         if self.input.as_ref().map(|i| i.field != f).unwrap_or(true) {
-            self.input = Some(Input { field: f, text: Vec::new(), caret: 0 });
+            self.input = Some(Input { field: f, text: Vec::new(), caret: 0, all: false });
         }
         unsafe {
             let fg = GetForegroundWindow();
@@ -647,6 +685,91 @@ impl App {
         }
         self.focused = true;
         self.dirty = true;
+    }
+
+    fn open_command(&mut self) {
+        command::refresh();
+        self.cmd = Some(CmdBar { items: command::query(""), sel: 0, key: (String::new(), command::VERSION.load(std::sync::atomic::Ordering::SeqCst)) });
+        self.input = None;
+        self.pinned = true;
+        self.expanded = true;
+        // Windows lets the app that received the hotkey take the foreground
+        self.focus_field(Field::Command);
+    }
+
+    fn close_command(&mut self, restore: bool) {
+        self.cmd = None;
+        if matches!(&self.input, Some(Input { field: Field::Command, .. })) { self.input = None; }
+        self.pinned = false;
+        self.expanded = false;
+        self.release_focus(restore);
+    }
+
+    fn run_command(&mut self, i: usize) {
+        let Some(item) = self.cmd.as_ref().and_then(|c| c.items.get(i).cloned()) else { return };
+        use command::Run;
+        // things that open a window of their own take the foreground; the rest hand it back
+        let restore = matches!(item.run, Run::Copy(_) | Run::Timer(_) | Run::Focus | Run::Notes | Run::PhoneClipboard | Run::RingPhone | Run::Tab(_));
+        self.close_command(restore);
+        match &item.run {
+            Run::Tab(t) => {
+                let tab = match *t { "mirror" => Tab::Mirror, "shelf" => Tab::Shelf, _ => Tab::Clipboard };
+                self.tab = tab;
+                if MORE.contains(&tab) { self.more = tab; }
+                self.pinned = true;
+                self.expanded = true;
+            }
+            Run::Copy(v) if !v.is_empty() => {
+                command::run(&item.run);
+                state::with(|st| st.show(Banner::Info { glyph: '\u{E8C8}', title: "Copied".into(), body: v.clone(), open: None }));
+            }
+            r => command::run(r),
+        }
+        self.dirty = true;
+    }
+
+    fn draw_command(&mut self, x0: f32, w: f32, a: f32) {
+        let text: String = self.input.as_ref().filter(|i| i.field == Field::Command).map(|i| i.text.iter().collect()).unwrap_or_default();
+        let ver = command::VERSION.load(std::sync::atomic::Ordering::SeqCst);
+        if let Some(c) = self.cmd.as_mut() {
+            if c.key.0 != text || c.key.1 != ver {
+                let typed = c.key.0 != text;
+                c.items = command::query(&text);
+                c.key = (text.clone(), ver);
+                if typed { c.sel = 0; }
+                c.sel = c.sel.min(c.items.len().saturating_sub(1));
+            }
+        }
+        let (items, sel) = self.cmd.as_ref().map(|c| (c.items.clone(), c.sel)).unwrap_or_default();
+        self.text_field(Field::Command, x0 + 16.0, 14.0, w - 32.0, 40.0, "Search apps, files and actions, or type a sum like 15% of 2400", a);
+        if command::searching(&text) {
+            self.gfx.text("Searching files\u{2026}", x0 + w - 200.0, 14.0, 168.0, 40.0, 11.5, 500, grey().a(a), Align::Right);
+        }
+        let mut y = 62.0;
+        if items.is_empty() {
+            self.gfx.text("Type to search. \u{2191}\u{2193} to choose, Enter to open, Esc to close", x0, y, w, 40.0, 12.0, 500, grey().a(a), Align::Center);
+            return;
+        }
+        for (i, it) in items.iter().enumerate().take(6) {
+            let (rx, rw, rh) = (x0 + 12.0, w - 24.0, 37.0);
+            let k = self.button(Action::CmdRun(i), rx, y, rw, rh);
+            if i == sel { self.gfx.rrect(rx, y, rw, rh, 11.0, accent().a(a * 0.22)); }
+            else if k > 0.9 { self.gfx.rrect(rx, y, rw, rh, 11.0, ink().a(a * 0.07)); }
+            if let Some(img) = &it.icon {
+                self.gfx.image(img, rx + 12.0, y + 6.5, 24.0, 24.0, 5.0, a);
+            } else {
+                self.gfx.rrect(rx + 12.0, y + 6.5, 24.0, 24.0, 7.0, ink().a(a * 0.08));
+                self.gfx.icon(Font::Icons, it.glyph, rx + 24.0, y + 18.5, 12.0, ink().a(a * 0.85));
+            }
+            let tw = rw - 48.0 - 90.0;
+            self.gfx.text(&it.title, rx + 46.0, y + 2.0, tw, 19.0, 13.0, 600, ink().a(a), Align::Left);
+            self.gfx.text(&it.sub, rx + 46.0, y + 19.0, tw, 15.0, 10.5, 500, grey().a(a), Align::Left);
+            if i == sel {
+                let hint = match it.run { command::Run::Copy(_) => "Copy \u{21B5}", command::Run::App(_) | command::Run::File(_) | command::Run::Url(_) => "Open \u{21B5}", _ => "Run \u{21B5}" };
+                self.gfx.text(hint, rx + rw - 100.0, y, 88.0, rh, 11.5, 600, grey().a(a), Align::Right);
+            }
+            y += 40.0;
+        }
     }
 
     fn release_focus(&mut self, restore: bool) {
@@ -660,6 +783,12 @@ impl App {
     fn on_char(&mut self, c: u16) {
         let Some(inp) = self.input.as_mut() else { return };
         self.dirty = true;
+        // Ctrl+A selects everything; the next edit replaces it
+        if c == 0x01 { inp.all = !inp.text.is_empty(); return; }
+        if inp.all {
+            inp.all = false;
+            if c == 0x08 || c == 0x7F || c == 0x16 || c >= 0x20 { inp.text.clear(); inp.caret = 0; if c == 0x08 || c == 0x7F { return; } }
+        }
         match c {
             0x08 => { if inp.caret > 0 { inp.caret -= 1; inp.text.remove(inp.caret); } }
             0x7F => { // Ctrl+Backspace: delete the previous word
@@ -667,7 +796,7 @@ impl App {
                 while inp.caret > 0 && inp.text[inp.caret - 1] != ' ' { inp.caret -= 1; inp.text.remove(inp.caret); }
             }
             0x0D => self.submit(),
-            0x1B => { self.input = None; self.release_focus(true); }
+            0x1B => { if self.cmd.is_some() { self.close_command(true); } else { self.input = None; self.release_focus(true); } }
             0x16 => { // Ctrl+V
                 if let Some(s) = clipboard::text() {
                     for ch in s.chars().map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c }) { inp.text.insert(inp.caret, ch); inp.caret += 1; }
@@ -686,7 +815,18 @@ impl App {
 
     /// Navigation keys (characters arrive through WM_CHAR).
     fn on_key(&mut self, vk: u32) -> bool {
+        // up/down (and Tab) move through the command bar's results
+        if let Some(c) = self.cmd.as_mut() {
+            let n = c.items.len().max(1);
+            match vk {
+                0x26 => { c.sel = (c.sel + n - 1) % n; self.dirty = true; return true; }
+                0x28 | 0x09 => { c.sel = (c.sel + 1) % n; self.dirty = true; return true; }
+                _ => {}
+            }
+        }
         let Some(inp) = self.input.as_mut() else { return false };
+        if matches!(vk, 0x25 | 0x27 | 0x24 | 0x23) { inp.all = false; }
+        if vk == 0x2E && inp.all { inp.all = false; inp.text.clear(); inp.caret = 0; self.dirty = true; return true; }
         match vk {
             0x25 => inp.caret = inp.caret.saturating_sub(1),
             0x27 => inp.caret = (inp.caret + 1).min(inp.text.len()),
@@ -700,6 +840,7 @@ impl App {
     }
 
     fn submit(&mut self) {
+        if self.cmd.is_some() { let i = self.cmd.as_ref().map(|c| c.sel).unwrap_or(0); self.run_command(i); return; }
         let Some(inp) = self.input.take() else { return };
         let text: String = inp.text.iter().collect::<String>().trim().to_string();
         if text.is_empty() { self.input = Some(inp); return; }
@@ -707,6 +848,20 @@ impl App {
             Field::Reply(id) => agents::answer_raw(&id, &serde_json::json!({ "text": text }).to_string()),
             Field::Other(_) => self.advance(text),
             Field::Phone(key) => { phone::reply(&key, &text); }
+            Field::Command => {}
+            Field::Sms(t) => {
+                let to = if t == 0 { self.sms_to.clone().map(|n| vec![n]) } else { state::with(|st| st.sms_threads.iter().find(|x| x.id == t).map(|x| x.addresses.clone())) };
+                match to {
+                    Some(to) if !to.is_empty() => { phone::send_sms(&to, &text); }
+                    _ => { self.input = Some(inp); return; }
+                }
+            }
+            Field::SmsTo => {
+                // a number, or the best matching contact
+                let num = if text.chars().filter(|c| c.is_ascii_digit()).count() >= 5 { Some(text.clone()) } else { phone::find_contacts(&text, 1).first().map(|c| c.1.clone()) };
+                if let Some(n) = num { self.sms_to = Some(n); self.focus_field(Field::Sms(0)); } else { self.input = Some(inp); }
+                return;
+            }
         }
         self.release_focus(true);
     }
@@ -819,7 +974,13 @@ impl App {
         let right = self.privacy_dots(st, x0 + w - 14.0, cy, a);
         let needs = st.approvals.iter().any(|a| a.blocking()) || st.agents.iter().any(|g| g.state == AgentState::Needs);
         let working = st.agents.iter().any(|g| g.state == AgentState::Working);
-        if needs {
+        if let Some(c) = st.call.clone() {
+            self.gfx.icon(Font::Icons, '\u{E717}', x0 + 21.0, cy, 12.0, GREEN.a(a));
+            self.gfx.text(&c.name, x0 + 36.0, 0.0, 150.0, h, 12.0, 600, ink().a(a), Align::Left);
+            let right_text = if c.talking { util::mmss(c.since.elapsed().as_secs_f64()) } else { "Ringing".to_string() };
+            let pulse = if c.talking { 1.0 } else { 0.6 + 0.4 * (self.t * 4.0).sin().abs() };
+            self.gfx.text(&right_text, x0 + 40.0, 0.0, right - x0 - 46.0, h, 12.5, 600, GREEN.a(a * pulse), Align::Right);
+        } else if needs {
             self.gfx.icon(Font::Symbol, '\u{2733}', x0 + 22.0, cy, 13.0, CLAUDE.a(a));
             let pulse = 0.65 + 0.35 * (self.t * 4.0).sin();
             self.gfx.text("Needs you", x0 + 40.0, 0.0, right - x0 - 46.0, h, 12.0, 600, ORANGE.a(a * pulse), Align::Right);
@@ -943,6 +1104,23 @@ impl App {
                 self.gfx.text(title, tx, 30.0, tw, 19.0, 13.5, 600, ink().a(a), Align::Left);
                 self.gfx.text(&util::truncate(&g.msg, 90), tx, 49.0, tw, 18.0, 12.5, 400, grey().a(a), Align::Left);
             }
+            Banner::Call(c) => {
+                let ring = 0.6 + 0.4 * (self.t * 5.0).sin().abs();
+                self.gfx.circle(x0 + 40.0, 40.0, 20.0, GREEN.a(a * 0.22 * ring));
+                self.gfx.icon(Font::Icons, '\u{E717}', x0 + 40.0, 40.0, 16.0, GREEN.a(a));
+                self.gfx.text("Incoming call", tx, 12.0, tw, 16.0, 11.5, 500, grey().a(a), Align::Left);
+                self.gfx.text(&c.name, tx, 28.0, tw - 120.0, 19.0, 14.0, 600, ink().a(a), Align::Left);
+                if c.name != c.number && !c.number.is_empty() { self.gfx.text(&c.number, tx, 49.0, tw - 120.0, 18.0, 11.5, 500, grey().a(a), Align::Left); }
+                let (bw, bx) = (110.0, x0 + w - 24.0 - 110.0);
+                if c.muted {
+                    self.gfx.text("Ringer muted", bx, 28.0, bw, 24.0, 12.0, 600, grey().a(a), Align::Center);
+                } else {
+                    let k = self.button(Action::MuteRinger, bx, 28.0, bw, 26.0);
+                    self.gfx.rrect(bx, 28.0, bw, 26.0, 13.0, ink().a(a * (0.12 + 0.08 * (k - 0.82).max(0.0) / 0.18)));
+                    self.gfx.text("Mute ringer", bx, 28.0, bw, 26.0, 12.0, 600, ink().a(a), Align::Center);
+                }
+                return;
+            }
             Banner::Meeting(m) => {
                 self.gfx.circle(x0 + 40.0, 40.0, 20.0, accent().a(a * 0.2));
                 self.gfx.icon(Font::Icons, '\u{E8AA}', x0 + 40.0, 40.0, 16.0, accent().a(a));
@@ -980,6 +1158,7 @@ impl App {
     }
 
     fn draw_expanded(&mut self, st: &Snap, x0: f32, w: f32, a: f32) {
+        if self.cmd.is_some() { self.draw_command(x0, w, a); return; }
         // tab bar
         // five main tabs; "More" holds everything else behind a small switcher
         let in_more = MORE.contains(&self.tab);
@@ -1090,6 +1269,7 @@ impl App {
         let paired: Vec<state::Phone> = st.phones.iter().filter(|p| p.paired).cloned().collect();
         let others: Vec<state::Phone> = st.phones.iter().filter(|p| !p.paired).cloned().collect();
         if let Some(ph) = paired.iter().find(|p| p.connected).or(paired.first()).cloned() {
+            if self.messages { self.draw_messages(st, &ph, x0, w, a); return; }
             // the phone card
             self.gfx.rrect(lx - 6.0, 44.0, lw + 12.0, 178.0, 18.0, fill().a(a));
             self.gfx.circle(lx + 30.0, 82.0, 24.0, (if ph.connected { accent() } else { ink() }).a(a * if ph.connected { 0.2 } else { 0.1 }));
@@ -1114,6 +1294,12 @@ impl App {
             }
             let k = self.button(Action::PhoneUnpair(ph.id.clone()), lx + 6.0, 192.0, 70.0, 22.0);
             self.gfx.text("Unpair", lx + 8.0, 192.0, 70.0, 22.0, 11.5, 500, grey().a(a * k), Align::Left);
+            if phone::CALLS_TEXTS.load(std::sync::atomic::Ordering::Relaxed) {
+                let unread = st.sms_threads.iter().filter(|t| !t.last.read && !t.last.outgoing).count();
+                let label = if unread > 0 { format!("Messages ({unread}) \u{203A}") } else { "Messages \u{203A}".to_string() };
+                let k = self.button(Action::PhoneView(true), lx + lw - 150.0, 190.0, 146.0, 26.0);
+                self.gfx.text(&label, lx + lw - 150.0, 190.0, 140.0, 26.0, 12.0, 600, accent().a(a * (0.8 + 0.2 * k)), Align::Right);
+            }
             // send zone + transfers
             let (zx, zw) = (lx + lw + 24.0, x0 + w - 24.0 - (lx + lw + 24.0));
             let dropping = shelf::DROP_HOVER.load(std::sync::atomic::Ordering::Relaxed) && ph.connected;
@@ -1169,6 +1355,110 @@ impl App {
         }
         let ips = kdc::local_ips();
         if !ips.is_empty() { self.gfx.text(&format!("This PC's address: {}", ips.join("  \u{00B7}  ")), lx + 8.0, 204.0, w - 64.0, 18.0, 11.5, 500, grey2().a(a), Align::Left); }
+    }
+
+    /// Greedy word wrap into at most `max` lines (the last one trimmed with an ellipsis by the renderer).
+    fn wrap(&mut self, s: &str, size: f32, weight: u32, width: f32, max: usize) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for word in s.split_whitespace() {
+            let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if self.gfx.text_width(&next, size, weight) <= width || cur.is_empty() { cur = next; }
+            else {
+                lines.push(std::mem::take(&mut cur));
+                if lines.len() == max { break; }
+                cur = word.to_string();
+            }
+        }
+        if lines.len() < max && !cur.is_empty() { lines.push(cur); }
+        else if lines.len() == max && !cur.is_empty() { if let Some(l) = lines.last_mut() { l.push_str(" \u{2026}"); } }
+        lines
+    }
+
+    fn draw_messages(&mut self, st: &Snap, ph: &state::Phone, x0: f32, w: f32, a: f32) {
+        let (lx, lw) = (x0 + 20.0, 236.0);
+        // header
+        let k = self.button(Action::PhoneView(false), lx, 40.0, 90.0, 26.0);
+        self.gfx.text("\u{2039} Phone", lx + 2.0, 40.0, 90.0, 26.0, 12.5, 600, accent().a(a * (0.8 + 0.2 * k)), Align::Left);
+        let k = self.button(Action::SmsNew, lx + lw - 70.0, 40.0, 70.0, 26.0);
+        self.gfx.rrect(lx + lw - 70.0, 41.0, 70.0, 24.0, 12.0, ink().a(a * (0.08 + 0.06 * (k - 0.82).max(0.0) / 0.18)));
+        self.gfx.text("New", lx + lw - 70.0, 41.0, 70.0, 24.0, 12.0, 600, ink().a(a), Align::Center);
+        if !ph.connected {
+            self.gfx.text("Connect the phone to see your messages", x0, 140.0, w, 20.0, 13.0, 500, grey().a(a), Align::Center);
+            return;
+        }
+        // conversation list
+        let mut y = 72.0;
+        if st.sms_threads.is_empty() {
+            self.gfx.text("No conversations yet", lx, y + 10.0, lw, 18.0, 12.5, 600, ink().a(a * 0.8), Align::Left);
+            self.gfx.text("Allow SMS access in KDE Connect", lx, y + 30.0, lw, 16.0, 11.0, 500, grey().a(a), Align::Left);
+            self.gfx.text("on the phone (Messages plugin)", lx, y + 46.0, lw, 16.0, 11.0, 500, grey().a(a), Align::Left);
+        }
+        for t in st.sms_threads.iter().take(6) {
+            let sel = self.sms_thread == Some(t.id);
+            let k = self.button(Action::SmsOpen(t.id), lx - 6.0, y, lw + 6.0, 34.0);
+            if sel { self.gfx.rrect(lx - 6.0, y, lw + 6.0, 34.0, 10.0, accent().a(a * 0.2)); }
+            else if k > 0.9 { self.gfx.rrect(lx - 6.0, y, lw + 6.0, 34.0, 10.0, ink().a(a * 0.06)); }
+            let unread = !t.last.read && !t.last.outgoing;
+            if unread { self.gfx.circle(lx + 1.0, y + 11.0, 3.0, accent().a(a)); }
+            self.gfx.text(&t.name, lx + 8.0, y + 1.0, lw - 70.0, 17.0, 12.5, if unread { 700 } else { 600 }, ink().a(a), Align::Left);
+            self.gfx.text(&util::ago(t.last.date.max(0) as u64 / 1000), lx + lw - 66.0, y + 1.0, 60.0, 17.0, 10.5, 500, grey().a(a), Align::Right);
+            let prefix = if t.last.outgoing { "You: " } else { "" };
+            self.gfx.text(&format!("{prefix}{}", t.last.body.replace('\n', " ")), lx + 8.0, y + 17.0, lw - 14.0, 15.0, 11.0, 500, grey().a(a), Align::Left);
+            y += 37.0;
+        }
+        // conversation
+        let (cx, cw) = (lx + lw + 18.0, x0 + w - 20.0 - (lx + lw + 18.0));
+        self.gfx.line(cx - 9.0, 44.0, cx - 9.0, 286.0, ink().a(a * 0.1), 1.0);
+        let field_y = 256.0;
+        match self.sms_thread {
+            None => {
+                // new message
+                self.gfx.text("New message", cx, 40.0, cw, 26.0, 13.5, 600, ink().a(a), Align::Left);
+                match self.sms_to.clone() {
+                    None => {
+                        self.text_field(Field::SmsTo, cx, 72.0, cw, 32.0, "To: a name or a number, then Enter", a);
+                        let q: String = self.input.as_ref().filter(|i| i.field == Field::SmsTo).map(|i| i.text.iter().collect()).unwrap_or_default();
+                        let mut yy = 112.0;
+                        for (name, num) in phone::find_contacts(&q, 4) {
+                            let k = self.button(Action::SmsTo(num.clone()), cx, yy, cw, 30.0);
+                            if k > 0.9 { self.gfx.rrect(cx, yy, cw, 30.0, 10.0, ink().a(a * 0.07)); }
+                            self.gfx.text(&name, cx + 12.0, yy, cw - 140.0, 30.0, 12.5, 600, ink().a(a), Align::Left);
+                            self.gfx.text(&num, cx + cw - 130.0, yy, 118.0, 30.0, 11.5, 500, grey().a(a), Align::Right);
+                            yy += 32.0;
+                        }
+                    }
+                    Some(num) => {
+                        self.gfx.text(&format!("To {} ({num})", phone::contact_name(&num)), cx, 72.0, cw, 20.0, 12.5, 500, grey().a(a), Align::Left);
+                        self.text_field(Field::Sms(0), cx, field_y, cw, 32.0, "Text message, then Enter to send", a);
+                    }
+                }
+            }
+            Some(id) => {
+                let name = st.sms_threads.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_default();
+                self.gfx.text(&name, cx, 40.0, cw, 26.0, 13.5, 600, ink().a(a), Align::Left);
+                // newest at the bottom, filling upwards
+                let msgs = st.sms.get(&id).cloned().unwrap_or_default();
+                let mut bottom = field_y - 8.0;
+                let maxw = cw * 0.72;
+                for m in msgs.iter().rev() {
+                    let lines = self.wrap(&m.body, 12.0, 500, maxw - 20.0, 3);
+                    if lines.is_empty() { continue; }
+                    let bh = 10.0 + lines.len() as f32 * 16.0;
+                    if bottom - bh < 70.0 { break; }
+                    let tw = lines.iter().map(|l| self.gfx.text_width(l, 12.0, 500)).fold(0.0, f32::max) + 20.0;
+                    let bx = if m.outgoing { cx + cw - tw } else { cx };
+                    let top = bottom - bh;
+                    self.gfx.rrect(bx, top, tw, bh, 12.0, if m.outgoing { accent().a(a * 0.85) } else { ink().a(a * 0.1) });
+                    for (i, l) in lines.iter().enumerate() {
+                        self.gfx.text(l, bx + 10.0, top + 5.0 + i as f32 * 16.0, tw - 16.0, 16.0, 12.0, 500, (if m.outgoing { ONACC } else { ink() }).a(a), Align::Left);
+                    }
+                    bottom = top - 6.0;
+                }
+                if msgs.is_empty() { self.gfx.text("Loading\u{2026}", cx, 140.0, cw, 20.0, 12.0, 500, grey().a(a), Align::Center); }
+                self.text_field(Field::Sms(id), cx, field_y, cw, 32.0, &format!("Message {name}"), a);
+            }
+        }
     }
 
     fn tab_theme(&mut self, x0: f32, w: f32, a: f32) {
@@ -1666,6 +1956,7 @@ impl App {
         let mine = self.input.as_ref().filter(|i| i.field == field);
         let focused = self.focused && mine.is_some();
         let (text, caret): (String, usize) = mine.map(|i| (i.text.iter().collect(), i.caret)).unwrap_or_default();
+        let all = mine.map(|i| i.all).unwrap_or(false);
         let hot = self.hot(x, y, w, h);
         self.hits.push(Hit { x, y, w, h, a: Action::Field(field) });
         self.gfx.rrect(x, y, w, h, h / 2.0, ink().a(a * if focused { 0.10 } else if hot { 0.09 } else { 0.07 }));
@@ -1682,6 +1973,10 @@ impl App {
             self.gfx.text(placeholder, tx, y, tw, h, 13.0, 500, grey2().a(a), Align::Left);
         } else {
             self.gfx.push_clip(tx - 2.0, y, tw + 4.0, h);
+            if all && focused {
+                let sw = self.gfx.text_width(&text, 13.0, 500);
+                self.gfx.rrect(tx - off - 2.0, y + 7.0, sw + 4.0, h - 14.0, 4.0, accent().a(a * 0.35));
+            }
             self.gfx.text(&text, tx - off, y, 4000.0, h, 13.0, 500, ink().a(a), Align::Left);
             self.gfx.pop_clip();
         }
@@ -1944,6 +2239,9 @@ struct Snap {
     meeting: Option<state::Meeting>,
     recording: Option<state::Recording>,
     notes_status: Option<(String, bool)>,
+    call: Option<state::Call>,
+    sms_threads: Vec<state::SmsThread>,
+    sms: std::collections::HashMap<i64, Vec<state::Sms>>,
 }
 
 impl Snap {
@@ -1959,6 +2257,7 @@ impl Snap {
             transfers: s.transfers.clone(), phone_error: s.phone_error.clone(),
             mixer: s.mixer.clone(), weather: s.weather.clone(),
             meeting: s.meeting.clone(), recording: s.recording.clone(), notes_status: s.notes_status.clone(),
+            call: s.call.clone(), sms_threads: s.sms_threads.clone(), sms: s.sms.clone(),
         }
     }
 }

@@ -356,6 +356,10 @@ pub struct State {
     pub recording: Option<Recording>,
     /// meeting notes being written: (progress text, is error)
     pub notes_status: Option<(String, bool)>,
+    pub call: Option<Call>,
+    pub sms_threads: Vec<SmsThread>,
+    /// messages of conversations that were opened (thread id -> oldest first)
+    pub sms: std::collections::HashMap<i64, Vec<Sms>>,
 
     // transient UI triggers
     pub hud: Option<(HudKind, Instant)>,
@@ -368,7 +372,7 @@ impl State {
     /// Show a banner. A meeting reminder on screen isn't covered up: the new banner waits its turn.
     pub fn show(&mut self, b: Banner) {
         let meeting_up = matches!(&self.banner, Some((Banner::Meeting(_), t)) if t.elapsed() < std::time::Duration::from_secs(30));
-        if meeting_up && !matches!(b, Banner::Meeting(_)) {
+        if meeting_up && !matches!(b, Banner::Meeting(_) | Banner::Call(_)) {
             if self.queued.len() < 4 { self.queued.push(b); }
         } else {
             self.banner = Some((b, Instant::now()));
@@ -390,7 +394,21 @@ pub enum Banner {
     Info { glyph: char, title: String, body: String, open: Option<String> },
     /// a meeting is about to start
     Meeting(Meeting),
+    /// the phone is ringing
+    Call(Call),
 }
+
+/// A call on the paired phone.
+#[derive(Clone)]
+pub struct Call { pub device: String, pub name: String, pub number: String, pub talking: bool, pub since: Instant, pub muted: bool }
+
+/// One text message (SMS/MMS) on the phone.
+#[derive(Clone, Default, PartialEq)]
+pub struct Sms { pub thread: i64, pub body: String, pub date: i64, pub outgoing: bool, pub addresses: Vec<String>, pub read: bool }
+
+/// A conversation: its newest message and who it's with.
+#[derive(Clone, Default)]
+pub struct SmsThread { pub id: i64, pub name: String, pub addresses: Vec<String>, pub last: Sms }
 
 pub static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
 

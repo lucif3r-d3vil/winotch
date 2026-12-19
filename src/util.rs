@@ -12,6 +12,8 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_APP};
 
 pub const WM_WAKE: u32 = WM_APP + 1;
+/// re-register the command bar shortcut (sent by Settings)
+pub const WM_HOTKEYS: u32 = WM_APP + 3;
 pub static UI_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// Ask the UI thread to redraw (services call this after changing state).

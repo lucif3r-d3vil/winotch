@@ -8,6 +8,7 @@ mod backdrop;
 mod battery;
 mod calendar;
 mod clipboard;
+mod command;
 mod devices;
 mod downloads;
 mod gfx;
@@ -49,6 +50,7 @@ fn main() {
         std::process::exit(agents::hook_main());
     }
     // installer hooks: `post-install` (after install / upgrade), `cleanup [--data]` (uninstall)
+    if args.get(1).map(|s| s == "query").unwrap_or(false) { command::debug_query(&args[2..].join(" ")); return; }
     if args.get(1).map(|s| s == "post-install").unwrap_or(false) { tray::post_install(); return; }
     if args.get(1).map(|s| s == "cleanup").unwrap_or(false) { tray::cleanup(args.iter().any(|a| a == "--data")); return; }
     // `winotch.exe update-hooks`: refresh Winotch's entries in ~/.claude/settings.json (only if already connected)

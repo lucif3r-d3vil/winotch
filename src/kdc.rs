@@ -54,11 +54,14 @@ impl Slot {
 }
 impl Drop for Slot { fn drop(&mut self) { ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); } }
 
-const INCOMING: [&str; 9] = ["kdeconnect.ping", "kdeconnect.battery", "kdeconnect.clipboard", "kdeconnect.clipboard.connect",
-    "kdeconnect.share.request", "kdeconnect.notification", "kdeconnect.mpris", "kdeconnect.mpris.request", "kdeconnect.findmyphone.request"];
-const OUTGOING: [&str; 11] = ["kdeconnect.ping", "kdeconnect.battery.request", "kdeconnect.clipboard", "kdeconnect.clipboard.connect",
+const INCOMING: [&str; 13] = ["kdeconnect.ping", "kdeconnect.battery", "kdeconnect.clipboard", "kdeconnect.clipboard.connect",
+    "kdeconnect.share.request", "kdeconnect.notification", "kdeconnect.mpris", "kdeconnect.mpris.request", "kdeconnect.findmyphone.request",
+    "kdeconnect.telephony", "kdeconnect.sms.messages", "kdeconnect.contacts.response_uids_timestamps", "kdeconnect.contacts.response_vcards"];
+const OUTGOING: [&str; 17] = ["kdeconnect.ping", "kdeconnect.battery.request", "kdeconnect.clipboard", "kdeconnect.clipboard.connect",
     "kdeconnect.share.request", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action",
-    "kdeconnect.mpris", "kdeconnect.mpris.request", "kdeconnect.findmyphone.request"];
+    "kdeconnect.mpris", "kdeconnect.mpris.request", "kdeconnect.findmyphone.request",
+    "kdeconnect.telephony.request_mute", "kdeconnect.sms.request", "kdeconnect.sms.request_conversations", "kdeconnect.sms.request_conversation",
+    "kdeconnect.contacts.request_all_uids_timestamps", "kdeconnect.contacts.request_vcards_by_uid"];
 
 // ----------------------------------------------------------------- our identity
 

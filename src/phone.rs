@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::kdc::{self, packet};
-use crate::state::{self, Banner, PhoneMedia, PhoneNotif};
+use crate::state::{self, Banner, Call, PhoneMedia, PhoneNotif, Sms, SmsThread};
 use crate::{clipboard, downloads, imaging, media, util};
 
 /// Glyph used for phone banners (the UI opens the Phone section for these).
@@ -21,6 +21,10 @@ const PC_PLAYER: &str = "This PC";
 
 /// Send PC copies to the phone automatically.
 pub static CLIP_SYNC: AtomicBool = AtomicBool::new(false);
+/// Calls and text messages from the phone.
+pub static CALLS_TEXTS: AtomicBool = AtomicBool::new(true);
+/// last 10 digits of a number -> contact name
+static CONTACTS: LazyLock<Mutex<HashMap<String, (String, String)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static LAST_FROM_PHONE: Mutex<Option<String>> = Mutex::new(None);
 /// players on each phone: (device, player) -> status
@@ -46,12 +50,17 @@ pub fn on_connect(dev: &str) {
     kdc::send(dev, packet("kdeconnect.notification.request", json!({ "request": true })));
     kdc::send(dev, packet("kdeconnect.mpris.request", json!({ "requestPlayerList": true })));
     kdc::send(dev, packet("kdeconnect.battery.request", json!({ "request": true })));
+    if CALLS_TEXTS.load(Ordering::Relaxed) {
+        kdc::send(dev, packet("kdeconnect.contacts.request_all_uids_timestamps", json!({})));
+        kdc::send(dev, packet("kdeconnect.sms.request_conversations", json!({})));
+    }
 }
 
 pub fn on_disconnect(dev: &str) {
     state::with(|st| {
         st.phone_notifs.retain(|n| n.device != dev);
         if st.phone_media.as_ref().map(|m| m.device == dev).unwrap_or(false) { st.phone_media = None; }
+        if st.call.as_ref().map(|c| c.device == dev).unwrap_or(false) { st.call = None; }
     });
     PLAYERS.lock().unwrap().retain(|(d, _), _| d != dev);
     FOLLOWERS.lock().unwrap().remove(dev);
@@ -84,6 +93,14 @@ pub fn on_packet(dev: &str, p: &Value) {
         "kdeconnect.notification" => on_notification(dev, p),
         "kdeconnect.mpris" => on_mpris(dev, p),
         "kdeconnect.mpris.request" => on_pc_media_request(dev, b),
+        "kdeconnect.telephony" if CALLS_TEXTS.load(Ordering::Relaxed) => on_call(dev, b),
+        "kdeconnect.sms.messages" if CALLS_TEXTS.load(Ordering::Relaxed) => on_sms(b),
+        "kdeconnect.contacts.response_uids_timestamps" => {
+            // ask for every contact's card; names are what we're after
+            let uids: Vec<Value> = b["uids"].as_array().cloned().unwrap_or_default();
+            if !uids.is_empty() { kdc::send(dev, packet("kdeconnect.contacts.request_vcards_by_uid", json!({ "uids": uids }))); }
+        }
+        "kdeconnect.contacts.response_vcards" => on_vcards(b),
         "kdeconnect.ping" => info(GLYPH, format!("Ping from {}", name_of(dev)), b["message"].as_str().unwrap_or("Hello!").to_string(), None),
         _ => {}
     }
@@ -409,4 +426,169 @@ pub fn spawn() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     if !crate::settings::PHONE_LINK.load(Ordering::Relaxed) { return; }
     STARTED.call_once(|| { kdc::spawn(); media_pusher(); });
+}
+
+// ----------------------------------------------------------------- calls
+
+/// Last 10 digits: "+91 98765-43210" and "098765 43210" are the same number.
+fn number_key(n: &str) -> String {
+    let d: String = n.chars().filter(|c| c.is_ascii_digit()).collect();
+    if d.len() > 10 { d[d.len() - 10..].to_string() } else { d }
+}
+
+/// The contact's name for a number, or the number itself.
+pub fn contact_name(number: &str) -> String {
+    let k = number_key(number);
+    if k.len() >= 5 { if let Some(n) = CONTACTS.lock().unwrap().get(&k) { return n.0.clone(); } }
+    number.to_string()
+}
+
+/// Contacts whose name contains `q`: (name, number), best first.
+pub fn find_contacts(q: &str, max: usize) -> Vec<(String, String)> {
+    let q = q.trim().to_lowercase();
+    if q.is_empty() { return Vec::new(); }
+    let c = CONTACTS.lock().unwrap();
+    let mut v: Vec<(String, String)> = c.values().filter(|(n, _)| n.to_lowercase().contains(&q)).cloned().collect();
+    v.sort_by_key(|(n, _)| (!n.to_lowercase().starts_with(&q), n.len()));
+    v.dedup_by(|a, b| a.0 == b.0);
+    v.truncate(max);
+    v
+}
+
+fn on_vcards(b: &Value) {
+    let Some(obj) = b.as_object() else { return };
+    let mut c = CONTACTS.lock().unwrap();
+    for (k, v) in obj {
+        if k == "uids" { continue; }
+        let Some(card) = v.as_str() else { continue };
+        let mut name = String::new();
+        let mut tels = Vec::new();
+        for line in card.lines() {
+            let line = line.trim_end_matches('\r');
+            if let Some(n) = line.strip_prefix("FN:").or_else(|| line.strip_prefix("FN;CHARSET=UTF-8:")) { name = n.trim().to_string(); }
+            else if line.starts_with("TEL") { if let Some((_, num)) = line.split_once(':') { tels.push(num.trim().to_string()); } }
+        }
+        if name.is_empty() { continue; }
+        for t in tels { let key = number_key(&t); if key.len() >= 5 { c.insert(key, (name.clone(), t.replace(' ', ""))); } }
+    }
+    let n = c.len();
+    drop(c);
+    util::log(&format!("phone: {n} contact numbers"));
+    // conversations that arrived first get their names now
+    state::with(|st| for t in st.sms_threads.iter_mut() { t.name = thread_name(&t.addresses); });
+    util::wake();
+}
+
+fn on_call(dev: &str, b: &Value) {
+    let event = b["event"].as_str().unwrap_or("");
+    let cancel = b["isCancel"].as_bool().unwrap_or(false) || b["isCancel"].as_str() == Some("true");
+    let number = b["phoneNumber"].as_str().unwrap_or("").to_string();
+    let name = b["contactName"].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| contact_name(&number));
+    let name = if name.is_empty() { "Unknown caller".to_string() } else { name };
+    match (event, cancel) {
+        (_, true) => state::with(|st| {
+            st.call = None;
+            if matches!(st.banner, Some((Banner::Call(_), _))) { st.banner = None; }
+        }),
+        ("ringing", _) => state::with(|st| {
+            let c = Call { device: dev.to_string(), name, number, talking: false, since: Instant::now(), muted: false };
+            st.call = Some(c.clone());
+            // calls break through focus mode
+            st.show(Banner::Call(c));
+        }),
+        ("talking", _) => state::with(|st| {
+            st.call = Some(Call { device: dev.to_string(), name, number, talking: true, since: Instant::now(), muted: false });
+            if matches!(st.banner, Some((Banner::Call(_), _))) { st.banner = None; }
+        }),
+        ("missedCall", _) => {
+            let n = PhoneNotif { device: dev.to_string(), id: format!("missed-{}", util::unix_now()), app: "Phone".into(), title: "Missed call".into(),
+                text: name.clone(), reply_id: None, clearable: true, time: util::unix_now() * 1000, icon: None };
+            state::with(|st| {
+                st.phone_notifs.insert(0, n);
+                st.phone_notifs.truncate(40);
+                if !st.focus { st.show(Banner::Info { glyph: '\u{E717}', title: "Missed call".into(), body: name, open: None }); }
+            });
+        }
+        _ => {}
+    }
+    util::wake();
+}
+
+/// Silence the ringing phone (KDE Connect can't answer or decline a call).
+pub fn mute_ringer() {
+    let dev = state::with(|st| {
+        let c = st.call.as_mut()?;
+        c.muted = true;
+        if let Some((Banner::Call(b), _)) = st.banner.as_mut() { b.muted = true; }
+        Some(c.device.clone())
+    });
+    if let Some(d) = dev { kdc::send(&d, packet("kdeconnect.telephony.request_mute", json!({}))); }
+    util::wake();
+}
+
+// ----------------------------------------------------------------- text messages
+
+fn thread_name(addresses: &[String]) -> String {
+    let names: Vec<String> = addresses.iter().map(|a| contact_name(a)).collect();
+    if names.is_empty() { "Unknown".into() } else { names.join(", ") }
+}
+
+fn on_sms(b: &Value) {
+    let Some(list) = b["messages"].as_array() else { return };
+    let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
+    let msgs: Vec<Sms> = list.iter().map(|m| Sms {
+        thread: num(&m["thread_id"]),
+        body: m["body"].as_str().unwrap_or("").to_string(),
+        date: num(&m["date"]),
+        // Android message types: 1 inbox, 2 sent, 4 outbox, 5 failed, 6 queued
+        outgoing: matches!(num(&m["type"]), 2 | 4 | 5 | 6),
+        addresses: m["addresses"].as_array().map(|a| a.iter().filter_map(|x| x["address"].as_str().map(String::from)).collect()).unwrap_or_default(),
+        read: m["read"].as_bool().unwrap_or(true) || num(&m["read"]) == 1,
+    }).filter(|m| m.thread != 0).collect();
+    if msgs.is_empty() { return; }
+    state::with(|st| {
+        for m in msgs {
+            match st.sms_threads.iter_mut().find(|t| t.id == m.thread) {
+                Some(t) => { if m.date >= t.last.date { t.last = m.clone(); } if t.addresses.is_empty() { t.addresses = m.addresses.clone(); t.name = thread_name(&t.addresses); } }
+                None => st.sms_threads.push(SmsThread { id: m.thread, name: thread_name(&m.addresses), addresses: m.addresses.clone(), last: m.clone() }),
+            }
+            let v = st.sms.entry(m.thread).or_default();
+            // the phone's copy of a text sent from here replaces the one shown right away
+            if m.outgoing { v.retain(|x| !(x.outgoing && x.body == m.body && x.date != m.date && (x.date - m.date).abs() < 120_000)); }
+            if !v.iter().any(|x| x.date == m.date && x.body == m.body) { v.push(m); }
+            v.sort_by_key(|x| x.date);
+            if v.len() > 60 { let cut = v.len() - 60; v.drain(..cut); }
+        }
+        st.sms_threads.sort_by(|a, b| b.last.date.cmp(&a.last.date));
+        st.sms_threads.truncate(60);
+    });
+    util::wake();
+}
+
+/// Load the recent messages of one conversation (and count it as read here).
+pub fn open_thread(id: i64) {
+    state::with(|st| if let Some(t) = st.sms_threads.iter_mut().find(|t| t.id == id) { t.last.read = true; });
+    if let Some(d) = target() { kdc::send(&d, packet("kdeconnect.sms.request_conversation", json!({ "threadID": id, "numberToRequest": 30 }))); }
+}
+
+/// Send a text from the phone. `to` is one or more numbers.
+pub fn send_sms(to: &[String], body: &str) -> bool {
+    let Some(d) = target() else { return false };
+    let addresses: Vec<Value> = to.iter().map(|a| json!({ "address": a })).collect();
+    kdc::send(&d, packet("kdeconnect.sms.request", json!({ "version": 2, "addresses": addresses, "messageBody": body })));
+    // the phone reports the sent message itself; ask again in case it doesn't
+    let thread = state::with(|st| {
+        let id = st.sms_threads.iter().find(|t| t.addresses == to).map(|t| t.id)?;
+        // show it straight away; the phone's own copy replaces it
+        let m = Sms { thread: id, body: body.to_string(), date: util::unix_now() as i64 * 1000, outgoing: true, addresses: to.to_vec(), read: true };
+        st.sms.entry(id).or_default().push(m.clone());
+        if let Some(t) = st.sms_threads.iter_mut().find(|t| t.id == id) { t.last = m; }
+        Some(id)
+    });
+    util::wake();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        match thread { Some(t) => open_thread(t), None => { if let Some(d) = target() { kdc::send(&d, packet("kdeconnect.sms.request_conversations", json!({}))); } } }
+    });
+    true
 }

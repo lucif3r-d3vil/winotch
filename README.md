@@ -17,7 +17,7 @@
 
 <br>
 
-<img src="docs/screenshots/home.png" width="720" alt="Winotch open on the Home tab: album art, synced lyrics, playback controls and a week calendar">
+<img src="docs/demo.gif" width="720" alt="Winotch opening from the top of the screen and switching between Home, Alerts, Controls and Phone">
 
 </div>
 
@@ -164,7 +164,7 @@ With the phone link on, an incoming call drops out of the notch with the caller'
 </tr>
 </table>
 
-**And also:** 📅 **calendar links**: add Google, Outlook or iCloud calendars by their private iCal address, with no sign-in (recurring events and time zones included), and Home shows what's next · 🗂️ a file shelf (drag files onto the notch, then drag them out, *Open with*, show in folder, copy, send to your phone or zip them all) · ⏱️ timer and Pomodoro focus mode · 📊 CPU, GPU, RAM and disk stats · 📷 webcam mirror · 🟢 mic and camera privacy dots · 🔗 a *Join* button for Teams, Meet, Zoom and Webex events · 🎙️ `winotch.exe notes` starts or stops meeting notes from a script or shortcut · ⬇️ download progress · ⌨️ **Ctrl+Alt+N** to open it, scroll on the notch for volume · 🎮 hides itself in fullscreen games.
+**And also:** 📅 **calendar links**: add Google, Outlook or iCloud calendars by their private iCal address, with no sign-in (recurring events and time zones included), and Home shows what's next · 🗂️ a file shelf (drag files onto the notch, then drag them out, *Open with*, show in folder, copy, send to your phone or zip them all) · ⏱️ timer and Pomodoro focus mode · 📊 CPU, GPU, RAM and disk stats · 📷 webcam mirror · 🟢 mic and camera privacy dots · 🔗 a *Join* button for Teams, Meet, Zoom and Webex events · 🎙️ `winotch.exe notes` starts or stops meeting notes from a script or shortcut · ⬇️ download progress · ⌨️ **Ctrl+Alt+N** to open it, scroll on the notch for volume · 🎮 hides itself in fullscreen games · ⬆️ one-click updates (Settings → About → *Update now*, or the optional daily check).
 
 ## ⬇ Install
 
@@ -212,7 +212,7 @@ Winotch lives in the tray. Hover the top-centre edge of the screen (or press **C
 
 Winotch runs locally. It has no telemetry, no accounts and no cloud.
 
-- **Network:** Winotch makes only these internet requests. [lrclib.net](https://lrclib.net) receives the title and artist of the song you're playing, to fetch synced lyrics. Calendar links you add are downloaded from their provider (Google, Outlook...). If you turn weather on, [Open-Meteo](https://open-meteo.com) receives the name of the city you type (once) and then its coordinates. The first time you take meeting notes, the whisper.cpp engine (GitHub) and a speech model (Hugging Face) are downloaded and checked against pinned SHA-256 hashes before use. If you pick an AI provider for notes, the transcript text is sent to that provider with your key. If you turn on currency conversion, [frankfurter.dev](https://frankfurter.dev) is asked for the day's exchange rates (nothing about you is sent). The command bar's *Search the web* row opens Google in your browser only when you choose it. GitHub is asked for the latest version only when you click *Check for updates*. The phone link talks only to devices on your local networks (private ranges and Tailscale), over TLS.
+- **Network:** Winotch makes only these internet requests. [lrclib.net](https://lrclib.net) receives the title and artist of the song you're playing, to fetch synced lyrics. Calendar links you add are downloaded from their provider (Google, Outlook...). If you turn weather on, [Open-Meteo](https://open-meteo.com) receives the name of the city you type (once) and then its coordinates. The first time you take meeting notes, the whisper.cpp engine (GitHub) and a speech model (Hugging Face) are downloaded and checked against pinned SHA-256 hashes before use. If you pick an AI provider for notes, the transcript text is sent to that provider with your key. If you turn on currency conversion, [frankfurter.dev](https://frankfurter.dev) is asked for the day's exchange rates (nothing about you is sent). The command bar's *Search the web* row opens Google in your browser only when you choose it. GitHub is asked for the latest version only when you click *Check for updates* or turn on the daily check; an update's installer is checked against the release's SHA-256 checksums before it runs. The phone link talks only to devices on your local networks (private ranges and Tailscale), over TLS.
 - **Phone link security:** each side has a self-signed certificate. When you pair, the phone's certificate is saved, and afterwards only that exact certificate is accepted (the KDE Connect model). Unpaired devices can only ask to pair; pairing requests are rate-limited, and packet size and connection counts are capped.
 - **What a paired phone can do:** what KDE Connect allows. It can send files (saved to Downloads and marked as downloaded from the internet, so Windows warns before running them), open `http(s)` links in your browser, set your clipboard, and control media and volume. Only pair phones you own.
 - **Local data Winotch reads:** Windows' notification history (`wpndatabase.db`, read-only), media sessions, your calendar (read-only), the clipboard, and the strip of screen behind the notch (for the Glass and Frost blur). All of this stays in memory; nothing is uploaded or saved, except the file shelf list and settings.

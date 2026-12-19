@@ -396,6 +396,8 @@ pub enum Banner {
     Meeting(Meeting),
     /// the phone is ringing
     Call(Call),
+    /// a newer Winotch is out (version)
+    Update(String),
 }
 
 /// A call on the paired phone.

@@ -44,7 +44,7 @@ enum Act {
     Weather, City, Units(bool), Rain, Shots, ShotsKeep(u8), CmdKey(u8), Currency,
     PhoneLink, PhoneClip, PhoneCalls, PhoneUnpair(String),
     ClaudeConnect, ClaudeReply,
-    Updates, Download, Repo, DataFolder, Uninstall,
+    Updates, Download, AutoUpdate, Repo, DataFolder, Uninstall,
 }
 
 struct Hit { x: f32, y: f32, w: f32, h: f32, a: Act }
@@ -62,7 +62,6 @@ struct Prefs {
     focused: bool,
     fid: Fid,
     note: Option<(String, bool)>,
-    update: Option<Result<Option<String>, String>>,
 }
 
 static mut PREFS: Option<Box<Prefs>> = None;
@@ -119,7 +118,7 @@ pub fn open() {
         // centre on the main display
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let _ = SetWindowPos(hwnd, None, (sw - gfx.pw) / 2, (sh - gfx.ph) / 2, gfx.pw, gfx.ph, SWP_NOZORDER | SWP_NOACTIVATE);
-        PREFS = Some(Box::new(Prefs { hwnd, gfx, scale, section: Section::General, hits: Vec::new(), mouse: (-1.0, -1.0), pressed: None, field: Vec::new(), caret: 0, focused: false, fid: Fid::Calendar, note: None, update: None }));
+        PREFS = Some(Box::new(Prefs { hwnd, gfx, scale, section: Section::General, hits: Vec::new(), mouse: (-1.0, -1.0), pressed: None, field: Vec::new(), caret: 0, focused: false, fid: Fid::Calendar, note: None }));
         SetTimer(hwnd, 1, 1000, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
@@ -268,8 +267,9 @@ impl Prefs {
             Act::PhoneUnpair(id) => kdc::unpair(&id),
             Act::ClaudeConnect => tray::connect_claude(self.hwnd),
             Act::ClaudeReply => { if agents::hooks_installed() { flip(&settings::CLAUDE_REPLY); } }
-            Act::Updates => self.check_updates(),
-            Act::Download => util::open(&format!("{REPO}/releases/latest")),
+            Act::Updates => crate::update::check(false),
+            Act::Download => crate::update::install(),
+            Act::AutoUpdate => flip(&crate::update::AUTO),
             Act::Repo => util::open(REPO),
             Act::DataFolder => util::open(&util::data_dir().display().to_string()),
             Act::Uninstall => {
@@ -433,21 +433,6 @@ impl Prefs {
         *ics::LINKS.lock().unwrap() = Vec::new();
         std::thread::sleep(Duration::from_millis(30));
         *ics::LINKS.lock().unwrap() = l;
-    }
-
-    fn check_updates(&mut self) {
-        self.update = Some(Ok(Some("checking".into())));
-        let hwnd = self.hwnd.0 as isize;
-        std::thread::spawn(move || {
-            util::init_mta();
-            let res = util::http_get("https://api.github.com/repos/lucif3r-d3vil/winotch/releases/latest")
-                .ok_or_else(|| "Couldn't reach GitHub".to_string())
-                .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).map_err(|e| e.to_string()))
-                .and_then(|v| v.get("tag_name").and_then(|t| t.as_str()).map(|s| s.trim_start_matches('v').to_string()).ok_or_else(|| "No release found".to_string()))
-                .map(|latest| (newer(&latest, env!("CARGO_PKG_VERSION"))).then_some(latest));
-            if let Some(p) = me() { p.update = Some(res); }
-            unsafe { let _ = PostMessageW(HWND(hwnd as _), WM_UPDATE, WPARAM(0), LPARAM(0)); }
-        });
     }
 
     fn on_char(&mut self, c: u16) {
@@ -767,26 +752,34 @@ impl Prefs {
         self.gfx.circle(ix + 39.0, iy + 8.0, 2.5, GREEN);
         self.gfx.text("Winotch", x0 + 96.0, y - 2.0, 300.0, 26.0, 19.0, 700, ink(), Align::Left);
         self.gfx.text(&format!("Version {}  \u{00B7}  MIT licence", env!("CARGO_PKG_VERSION")), x0 + 96.0, y + 24.0, 300.0, 18.0, 12.0, 500, grey(), Align::Left);
-        let msg = match &self.update {
-            None => None,
-            Some(Ok(Some(v))) if v == "checking" => Some(("Checking\u{2026}".to_string(), grey())),
-            Some(Ok(Some(v))) => Some((format!("Version {v} is available"), GREEN)),
-            Some(Ok(None)) => Some(("You're up to date".to_string(), grey())),
-            Some(Err(e)) => Some((e.clone(), RED)),
+        use crate::update::Status;
+        let st = crate::update::status();
+        let installed = crate::update::installed();
+        let msg = match &st {
+            Status::Idle => None,
+            Status::Checking => Some(("Checking\u{2026}".to_string(), grey())),
+            Status::Available(r) => Some((if installed { format!("Version {} is available", r.version) } else { format!("Version {} is available (portable copy: download it from GitHub)", r.version) }, GREEN)),
+            Status::UpToDate => Some(("You're up to date".to_string(), grey())),
+            Status::Downloading(p) => Some((format!("Downloading\u{2026} {p}%"), grey())),
+            Status::Installing => Some(("Installing. Winotch restarts by itself".to_string(), GREEN)),
+            Status::Failed(e) => Some((e.clone(), RED)),
         };
-        let available = matches!(&self.update, Some(Ok(Some(v))) if v != "checking");
-        if available { self.pill(Act::Download, "Download", x0 + cw - 16.0, y + 6.0, true); }
-        else { self.pill(Act::Updates, "Check for updates", x0 + cw - 16.0, y + 6.0, false); }
+        match &st {
+            Status::Available(_) => { self.pill(Act::Download, if installed { "Update now" } else { "Download" }, x0 + cw - 16.0, y + 6.0, true); }
+            Status::Downloading(_) | Status::Installing | Status::Checking => {}
+            _ => { self.pill(Act::Updates, "Check for updates", x0 + cw - 16.0, y + 6.0, false); }
+        }
         if let Some((m, c)) = msg { self.gfx.text(&m, x0 + cw - 320.0, y + 40.0, 304.0, 18.0, 11.5, 600, c, Align::Right); }
         y += 92.0;
         let mut x = x0 + cw;
         x -= self.pill(Act::Uninstall, "Uninstall\u{2026}", x, y, false) + 8.0;
         x -= self.pill(Act::DataFolder, "Open data folder", x, y, false) + 8.0;
         self.pill(Act::Repo, "GitHub page", x, y, false);
-        y += 52.0;
+        y += 48.0;
+        y = self.toggle_row(x0, cw, y, "Check for updates every day", "Asks GitHub for the latest version and shows a banner with an Update button", Act::AutoUpdate, crate::update::AUTO.load(Ordering::Relaxed), true);
         let lines = [
             "No telemetry, no accounts. Synced lyrics come from lrclib.net (song title and artist only).",
-            "Update checks go to GitHub only when you click the button above.",
+            "Updates are checked against the release's SHA-256 checksums before they run.",
             "Calendar links are downloaded straight from your calendar provider.",
         ];
         for l in lines { self.gfx.text(l, x0, y, cw, 18.0, 11.5, 400, grey(), Align::Left); y += 22.0; }
@@ -799,9 +792,9 @@ fn flip(b: &std::sync::atomic::AtomicBool) {
 }
 
 /// "0.10.0" > "0.9.2"
-fn newer(a: &str, b: &str) -> bool {
-    let p = |s: &str| s.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-    p(a) > p(b)
+/// Redraw the window if it is open (from any thread).
+pub fn repaint() {
+    if let Some(p) = me() { let h = p.hwnd.0 as isize; unsafe { let _ = PostMessageW(HWND(h as _), WM_UPDATE, WPARAM(0), LPARAM(0)); } }
 }
 
 fn notes_provider() -> Option<ai::Provider> { ai::CONFIG.lock().unwrap().provider }

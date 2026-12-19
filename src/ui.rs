@@ -71,7 +71,7 @@ const MORE_LABELS: [&str; 7] = ["Phone", "Controls", "Shelf", "Timer", "Stats", 
 
 #[derive(Clone, PartialEq, Debug)]
 enum Action {
-    Tab(Tab), Toggle, Next, Prev, Shuffle, Repeat, Seek, Volume, CmdRun(usize), MuteRinger,
+    Tab(Tab), Toggle, Next, Prev, Shuffle, Repeat, Seek, Volume, CmdRun(usize), MuteRinger, UpdateNow,
     PhoneView(bool), SmsOpen(i64), SmsNew, SmsTo(String),
     Wifi, Bt, Airplane, Mic, Dark, Mute,
     Approve(String, bool), ClearNotifs, Open(String), BannerClick,
@@ -396,7 +396,7 @@ impl App {
         if !self.expanded {
             let near_top = at_top && (cx - mid).abs() < half.max(130.0) + 8.0;
             // banners with buttons (a call, a meeting) stay put under the pointer so the buttons can be pressed
-            let has_buttons = self.mode == Mode::Banner && state::with(|st| matches!(st.banner, Some((Banner::Meeting(_) | Banner::Call(_), _))));
+            let has_buttons = self.mode == Mode::Banner && state::with(|st| matches!(st.banner, Some((Banner::Meeting(_) | Banner::Call(_) | Banner::Update(_), _))));
             let on_pill = !has_buttons && self.h.x > 10.0 && cy >= 0.0 && cy <= self.h.x && (cx - mid).abs() <= half;
             if (near_top || on_pill) && self.drag.is_none() && (!fullscreen || on_pill) {
                 let since = *self.hover_since.get_or_insert(now);
@@ -423,7 +423,7 @@ impl App {
         // ---- mode
         let mut st = state::STATE.lock().unwrap_or_else(|e| e.into_inner());
         let hud = st.hud.map(|(_, t)| t.elapsed() < Duration::from_millis(1700)).unwrap_or(false);
-        let life = |b: &Banner| Duration::from_millis(match b { Banner::Meeting(_) => 30_000, Banner::Call(_) => 45_000, _ => 5200 });
+        let life = |b: &Banner| Duration::from_millis(match b { Banner::Meeting(_) => 30_000, Banner::Call(_) => 45_000, Banner::Update(_) => 20_000, _ => 5200 });
         let banner = !self.banner_clicked && st.banner.as_ref().map(|(b, t)| t.elapsed() < life(b)).unwrap_or(false);
         if st.banner.as_ref().map(|(b, t)| t.elapsed() > life(b)).unwrap_or(true) {
             self.banner_clicked = false;
@@ -487,6 +487,7 @@ impl App {
                     Banner::Info { .. } => self.tab,
                     Banner::Meeting(_) => Tab::Home,
                     Banner::Call(_) => { self.more = Tab::Phone; Tab::Phone }
+                    Banner::Update(_) => self.tab,
                 };
             }
         } else if self.tab == Tab::Alerts || self.tab == Tab::Agents {
@@ -632,6 +633,7 @@ impl App {
             Action::Field(f) => self.focus_field(f),
             Action::CmdRun(i) => self.run_command(i),
             Action::MuteRinger => phone::mute_ringer(),
+            Action::UpdateNow => { crate::update::install(); state::with(|st| st.banner = None); }
             Action::PhoneView(m) => { self.messages = m; if m { self.sms_thread = state::with(|st| st.sms_threads.first().map(|t| t.id)); if let Some(t) = self.sms_thread { phone::open_thread(t); } } }
             Action::SmsOpen(id) => { self.sms_thread = Some(id); self.sms_to = None; phone::open_thread(id); if matches!(&self.input, Some(Input { field: Field::Sms(_), .. })) { self.input = None; } }
             Action::SmsNew => { self.sms_thread = None; self.sms_to = None; self.focus_field(Field::SmsTo); }
@@ -1119,6 +1121,18 @@ impl App {
                     self.gfx.rrect(bx, 28.0, bw, 26.0, 13.0, ink().a(a * (0.12 + 0.08 * (k - 0.82).max(0.0) / 0.18)));
                     self.gfx.text("Mute ringer", bx, 28.0, bw, 26.0, 12.0, 600, ink().a(a), Align::Center);
                 }
+                return;
+            }
+            Banner::Update(v) => {
+                self.gfx.circle(x0 + 40.0, 40.0, 20.0, accent().a(a * 0.2));
+                self.gfx.icon(Font::Icons, '\u{E896}', x0 + 40.0, 40.0, 16.0, accent().a(a));
+                self.gfx.text("Winotch", tx, 12.0, tw, 16.0, 11.5, 500, grey().a(a), Align::Left);
+                self.gfx.text(&format!("Version {v} is available"), tx, 28.0, tw - 110.0, 19.0, 14.0, 600, ink().a(a), Align::Left);
+                self.gfx.text("Installs in a few seconds", tx, 49.0, tw - 110.0, 18.0, 11.5, 500, grey().a(a), Align::Left);
+                let (bw, bx) = (96.0, x0 + w - 24.0 - 96.0);
+                let k = self.button(Action::UpdateNow, bx, 28.0, bw, 26.0);
+                self.gfx.rrect(bx, 28.0, bw, 26.0, 13.0, accent().a(a * (0.85 + 0.15 * (k - 0.82).max(0.0) / 0.18)));
+                self.gfx.text(if crate::update::installed() { "Update" } else { "Download" }, bx, 28.0, bw, 26.0, 12.0, 600, C(1.0, 1.0, 1.0, a), Align::Center);
                 return;
             }
             Banner::Meeting(m) => {

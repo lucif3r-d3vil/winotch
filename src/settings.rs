@@ -32,6 +32,7 @@ pub fn load() {
     *crate::ics::LINKS.lock().unwrap() = v.get("calendars").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|s| s.as_str()).filter_map(crate::ics::normalize).collect()).unwrap_or_default();
     crate::command::HOTKEY.store(v.get("command_hotkey").and_then(|b| b.as_u64()).unwrap_or(1).min(3) as u8, Ordering::Relaxed);
     crate::command::CURRENCY.store(v.get("currency").and_then(|b| b.as_bool()).unwrap_or(false), Ordering::Relaxed);
+    crate::update::AUTO.store(v.get("auto_update_check").and_then(|b| b.as_bool()).unwrap_or(false), Ordering::Relaxed);
     crate::screenshots::ENABLED.store(v.get("screenshots").and_then(|b| b.as_bool()).unwrap_or(true), Ordering::Relaxed);
     crate::screenshots::KEEP.store(v.get("screenshots_keep").and_then(|b| b.as_u64()).unwrap_or(10).min(50) as u8, Ordering::Relaxed);
     crate::weather::ENABLED.store(v.get("weather").and_then(|b| b.as_bool()).unwrap_or(false), Ordering::Relaxed);
@@ -78,6 +79,7 @@ pub fn save() {
         "screenshots": crate::screenshots::ENABLED.load(Ordering::Relaxed),
         "command_hotkey": crate::command::HOTKEY.load(Ordering::Relaxed),
         "currency": crate::command::CURRENCY.load(Ordering::Relaxed),
+        "auto_update_check": crate::update::AUTO.load(Ordering::Relaxed),
         "screenshots_keep": crate::screenshots::KEEP.load(Ordering::Relaxed),
         "weather": crate::weather::ENABLED.load(Ordering::Relaxed),
         "weather_rain": crate::weather::RAIN_ALERTS.load(Ordering::Relaxed),

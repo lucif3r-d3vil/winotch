@@ -9,6 +9,7 @@ mod battery;
 mod calendar;
 mod clipboard;
 mod command;
+mod update;
 mod devices;
 mod downloads;
 mod gfx;
@@ -108,6 +109,7 @@ fn main() {
     screenshots::spawn();
     weather::spawn();
     meeting::spawn();
+    update::spawn();
 
     ui::OPEN_SETTINGS.store(if want_settings { section + 1 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
     ui::run();

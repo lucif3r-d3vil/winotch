@@ -124,6 +124,8 @@ A banner when this PC, your Bluetooth headphones, mice, controllers or your phon
 ### 📝 Meeting mode and notes
 A countdown in the notch before calendar meetings with a Teams, Meet, Zoom or Webex link, and a reminder a minute before with **Join**, **Mute mic** and **Take notes**. Notes record your mic and the call **on this PC**, transcribe them locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) ("You" and "Others" kept apart), and, if you add your own Anthropic, OpenAI or OpenRouter API key, turn the transcript into a summary, decisions and action items. Notes are saved as Markdown in *Documents\Winotch Meetings*.
 
+<img src="docs/screenshots/meeting.png" alt="Meeting reminder banner with Join, Mute mic and Take notes"><br><img src="docs/screenshots/notes.png" alt="Closed notch showing Taking notes with a timer">
+
 </td>
 <td width="50%" valign="top">
 
@@ -139,6 +141,10 @@ Print Screen, Win+Shift+S and Snipping Tool captures land on the shelf, ready to
 </td>
 </tr>
 <tr>
+<td><img src="docs/screenshots/mixer.png" alt="Controls with per-app volume sliders"></td>
+<td><img src="docs/screenshots/weather.png" alt="Home tab with the hourly weather forecast card"></td>
+</tr>
+<tr>
 <td width="50%" valign="top">
 
 ### ⌨️ Command bar
@@ -151,6 +157,10 @@ Press **Alt+Space** and type: launch any app (Start menu and Store apps; the one
 With the phone link on, an incoming call drops out of the notch with the caller's name and a **Mute ringer** button, and the closed notch shows the call's length while you talk. Missed calls land in Alerts. **Messages** (in the Phone section) lists your SMS conversations: read them, reply, or text a contact. Calls get through Focus mode; texts wait. KDE Connect can silence the ringer but can't answer or decline calls.
 
 </td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/cmd.png" alt="Command bar with app, action, file and web results for 'note'"></td>
+<td><img src="docs/screenshots/call.png" alt="Incoming call banner with a Mute ringer button"><br><img src="docs/screenshots/messages.png" alt="Messages view with a text conversation"></td>
 </tr>
 </table>
 

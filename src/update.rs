@@ -164,10 +164,10 @@ fn fetch(r: &Release) -> Result<PathBuf, String> {
 
 /// The daily check, when turned on: a minute after start, then every 24 hours.
 pub fn spawn() {
-    // an update just ran: clear the downloaded installer
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("Winotch-update"));
     std::thread::spawn(|| {
+        // an update just ran: clear the downloaded installer once it has exited
         std::thread::sleep(Duration::from_secs(60));
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("Winotch-update"));
         loop {
             if AUTO.load(Ordering::Relaxed) { check(true); }
             std::thread::sleep(Duration::from_secs(24 * 3600));

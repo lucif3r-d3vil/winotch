@@ -17,13 +17,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - name: Version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=${{ steps.ver.outputs.version }}" installer\winotch.iss
       - uses: actions/upload-artifact@v4
         with:
           name: winotch
-          path: target/release/winotch.exe
+          path: |
+            target/release/winotch.exe
+            target/installer/Winotch-Setup-*.exe
 
   release:
-    # pushing a tag like v0.1.0 publishes winotch.exe as a GitHub release
+    # pushing a tag like v0.2.0 publishes the installer and the portable exe as a GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
@@ -33,11 +47,33 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: winotch
-      - name: Checksum
-        run: sha256sum winotch.exe > winotch.exe.sha256
+      - name: Checksums
+        run: |
+          mv release/winotch.exe winotch.exe
+          mv installer/Winotch-Setup-*.exe .
+          sha256sum winotch.exe Winotch-Setup-*.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: |
+            Winotch-Setup-*.exe
             winotch.exe
-            winotch.exe.sha256
+            SHA256SUMS.txt
           generate_release_notes: true
+
+  winget:
+    # after the first version is accepted into winget, each release opens an update PR there.
+    # Needs a classic GitHub token with public_repo scope saved as the WINGET_TOKEN secret.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    runs-on: windows-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Update winget manifest
+        if: env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: lucif3r-d3vil.Winotch
+          installers-regex: 'Winotch-Setup-.*\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

@@ -116,6 +116,11 @@ impl Gfx {
         }
     }
 
+    /// Offset everything drawn next by (x, y) logical pixels.
+    pub fn translate(&mut self, x: f32, y: f32) {
+        unsafe { self.rt.SetTransform(&Matrix3x2 { M11: self.scale, M12: 0.0, M21: 0.0, M22: self.scale, M31: x * self.scale, M32: y * self.scale }); }
+    }
+
     fn set(&self, c: C) { unsafe { self.brush.SetColor(&c.d2d()); } }
 
     pub fn rrect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: C) {

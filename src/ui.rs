@@ -22,6 +22,8 @@ use crate::theme::{self, accent, fill, grey, grey2, ground, ink};
 const ONACC: C = C(1.0, 1.0, 1.0, 1.0);
 
 pub const WIN_W: f32 = 760.0;
+/// Open the Settings window as soon as the notch is up (`winotch.exe settings`).
+pub static OPEN_SETTINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 pub const WIN_H: f32 = 320.0;
 
 // Apple-dark palette
@@ -72,6 +74,8 @@ enum Action {
     Wifi, Bt, Airplane, Mic, Dark, Mute,
     Approve(String, bool), ClearNotifs, Open(String), BannerClick,
     ShelfItem(usize), ShelfRemove(usize), ShelfClear,
+    Settings,
+    ShelfOpenWith(usize), ShelfReveal(usize), ShelfCopy(Option<usize>), ShelfPhone(Option<usize>), ShelfZip,
     ClipPaste(usize), ClipClear,
     TimerStart(u32), TimerPause, TimerReset, Focus,
     SetTheme(theme::Theme), SetAccent(usize),
@@ -185,6 +189,8 @@ pub fn run() {
         shelf::register(hwnd);
         keys::install();
         clipboard::listen(hwnd);
+        let s = OPEN_SETTINGS.load(std::sync::atomic::Ordering::Relaxed);
+        if s > 0 { crate::prefs::open_at(s - 1); }
 
         let mut msg = MSG::default();
         loop {
@@ -215,6 +221,9 @@ fn place() {
         let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(mon, &mut mi);
+        // a chosen display (Settings > General), if it is still connected
+        let pick = settings::MONITOR.load(std::sync::atomic::Ordering::Relaxed) as usize;
+        if pick > 0 { if let Some(r) = util::monitors().get(pick - 1) { mi.rcMonitor = r.0; } }
         let scale = GetDpiForWindow(a.hwnd).max(96) as f32 / 96.0;
         if (scale - a.scale).abs() > 0.01 { a.scale = scale; let _ = a.gfx.resize(WIN_W as i32, WIN_H as i32, scale); }
         let r = mi.rcMonitor;
@@ -265,6 +274,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     settings::save();
                 }
                 tray::ID_QUIT => { DestroyWindow(hwnd).ok(); }
+                tray::ID_SETTINGS => crate::prefs::open_at((wp.0 >> 16) & 0xFFFF),
                 tray::ID_REPLY => {
                     let on = !settings::CLAUDE_REPLY.load(std::sync::atomic::Ordering::Relaxed);
                     settings::CLAUDE_REPLY.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -337,7 +347,7 @@ impl App {
         let (cx, cy, at_top) = self.cursor();
         let mid = WIN_W / 2.0;
         let half = self.w.x / 2.0;
-        let fullscreen = state::with(|st| st.fullscreen);
+        let fullscreen = state::with(|st| st.fullscreen) && settings::HIDE_FULLSCREEN.load(std::sync::atomic::Ordering::Relaxed);
         let dropping = shelf::DROP_HOVER.load(std::sync::atomic::Ordering::Relaxed);
         let to_phone = self.tab == Tab::Phone && phone::target().is_some();
         shelf::SEND_TO_PHONE.store(to_phone, std::sync::atomic::Ordering::Relaxed);
@@ -552,6 +562,12 @@ impl App {
             Action::ShelfItem(i) => { if let Some(p) = state::with(|st| st.shelf.get(i).map(|s| s.path.clone())) { util::open(&p); } }
             Action::ShelfRemove(i) => shelf::remove(i),
             Action::ShelfClear => shelf::clear(),
+            Action::ShelfOpenWith(i) => { self.expanded = false; self.pinned = false; shelf::open_with(self.hwnd, i); }
+            Action::ShelfReveal(i) => { self.expanded = false; self.pinned = false; shelf::reveal(i); }
+            Action::ShelfCopy(i) => shelf::copy(i),
+            Action::ShelfPhone(i) => shelf::send_to_phone(i),
+            Action::ShelfZip => shelf::zip_all(),
+            Action::Settings => { self.expanded = false; self.pinned = false; crate::prefs::open(); }
             Action::Seek | Action::Volume => {}
             Action::Field(f) => self.focus_field(f),
             Action::PhonePair(id) => kdc::request_pair(&id),
@@ -928,7 +944,12 @@ impl App {
             }
         }
         let now = util::local_now();
-        let right = self.privacy_dots(st, x0 + w - 24.0, 21.0, a);
+        // settings gear at the far right of the header
+        let gx = x0 + w - 24.0 - 26.0;
+        let k = self.button(Action::Settings, gx, 8.0, 26.0, 26.0);
+        if k > 0.9 { self.gfx.rrect(gx, 8.0, 26.0, 26.0, 9.0, ink().a(a * 0.1)); }
+        self.gfx.icon(Font::Icons, '\u{E713}', gx + 13.0, 21.0, 12.0, grey().a(a * (0.7 + 0.3 * k)));
+        let right = self.privacy_dots(st, gx - 6.0, 21.0, a);
         // the More switcher needs the room
         if !in_more {
         let stamp = format!("{} {}", &util::WEEKDAYS[now.wDayOfWeek as usize][..3], util::clock12(now.wHour, now.wMinute));
@@ -1348,10 +1369,24 @@ impl App {
         {
             // Clear sits under the grid (the header holds the More switcher)
             let rows = ((st.shelf.len() + 5) / 6) as f32;
-            let (bx, by) = (x0 + w - 24.0 - 60.0, 44.0 + rows * 110.0 + 2.0);
-            let k = self.button(Action::ShelfClear, bx, by, 60.0, 24.0);
-            self.gfx.rrect(bx, by, 60.0, 24.0, 12.0, ink().a(a * 0.1 * (0.7 + 0.5 * k)));
-            self.gfx.text("Clear", bx, by, 60.0, 24.0, 11.5, 600, ink().a(a * 0.8), Align::Center);
+            let by = 44.0 + rows * 110.0 + 2.0;
+            let mut bx = x0 + w - 24.0;
+            let phone_on = phone::target().is_some();
+            let n = st.shelf.len();
+            let buttons: Vec<(Action, String)> = [
+                Some((Action::ShelfClear, "Clear".to_string())),
+                Some((Action::ShelfZip, "Zip all".to_string())),
+                Some((Action::ShelfCopy(None), if n == 1 { "Copy file".into() } else { format!("Copy {n} files") })),
+                phone_on.then(|| (Action::ShelfPhone(None), "Send all to phone".to_string())),
+            ].into_iter().flatten().collect();
+            for (act, label) in buttons {
+                let bw = self.gfx.text_width(&label, 11.5, 600) + 24.0;
+                bx -= bw;
+                let k = self.button(act, bx, by, bw, 24.0);
+                self.gfx.rrect(bx, by, bw, 24.0, 12.0, ink().a(a * 0.1 * (0.7 + 0.5 * k)));
+                self.gfx.text(&label, bx, by, bw, 24.0, 11.5, 600, ink().a(a * 0.8), Align::Center);
+                bx -= 8.0;
+            }
         }
         let (tw, th, gap) = (100.0, 104.0, 8.0);
         let cols = 6;
@@ -1374,8 +1409,21 @@ impl App {
                 }
                 None => self.gfx.icon(Font::Icons, '\u{E8A5}', x + tw / 2.0, iy + isz / 2.0, 26.0, grey().a(a)),
             }
-            self.gfx.text(&it.name, x + 6.0, y + 74.0, tw - 12.0, 18.0, 11.5, 500, ink().a(a * 0.92), Align::Center);
+            if !hot {
+                self.gfx.text(&it.name, x + 6.0, y + 74.0, tw - 12.0, 18.0, 11.5, 500, ink().a(a * 0.92), Align::Center);
+            }
             if hot {
+                // quick actions replace the name while hovered
+                let mut acts: Vec<(Action, char)> = vec![(Action::ShelfOpenWith(i), '\u{E7AC}'), (Action::ShelfReveal(i), '\u{E838}'), (Action::ShelfCopy(Some(i)), '\u{E8C8}')];
+                if phone::target().is_some() { acts.push((Action::ShelfPhone(Some(i)), phone::GLYPH)); }
+                let (bs, gap2) = (21.0, 3.0);
+                let mut ax = x + (tw - (acts.len() as f32 * bs + (acts.len() - 1) as f32 * gap2)) / 2.0;
+                for (act, g) in acts {
+                    let k = self.button(act, ax, y + 73.0, bs, bs);
+                    self.gfx.rrect(ax, y + 73.0, bs, bs, 7.0, ink().a(a * 0.12 * (0.6 + 0.6 * k)));
+                    self.gfx.icon(Font::Icons, g, ax + bs / 2.0, y + 73.0 + bs / 2.0, 10.5, ink().a(a * (0.6 + 0.4 * k)));
+                    ax += bs + gap2;
+                }
                 let (bx, by) = (x + tw - 20.0, y + 4.0);
                 self.hits.push(Hit { x: bx - 2.0, y: by - 2.0, w: 20.0, h: 20.0, a: Action::ShelfRemove(i) });
                 self.gfx.circle(bx + 8.0, by + 8.0, 8.5, C::rgb(58, 58, 60).a(a));

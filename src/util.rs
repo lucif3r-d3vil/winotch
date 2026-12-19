@@ -129,3 +129,34 @@ pub fn init_mta() {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }
 }
+
+/// Connected displays in Windows' order: (bounds, is the main display).
+pub fn monitors() -> Vec<(windows::Win32::Foundation::RECT, bool)> {
+    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
+        let v = &mut *(lp.0 as *mut Vec<(RECT, bool)>);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(m, &mut mi).as_bool() { v.push((mi.rcMonitor, mi.dwFlags & 1 != 0)); }
+        true.into()
+    }
+    let mut v: Vec<(RECT, bool)> = Vec::new();
+    unsafe { let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut v as *mut _ as isize)); }
+    v
+}
+
+/// Post a message to the notch window (main thread).
+pub fn post_main(msg: u32) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    let h = UI_HWND.load(std::sync::atomic::Ordering::Relaxed);
+    unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(HWND(h as _), msg, WPARAM(0), LPARAM(0)); }
+}
+
+/// HTTPS GET returning the body (call from a background thread).
+pub fn http_get(url: &str) -> Option<String> {
+    use windows::core::HSTRING;
+    let client = windows::Web::Http::HttpClient::new().ok()?;
+    let _ = client.DefaultRequestHeaders().ok()?.UserAgent().ok()?.TryParseAdd(&HSTRING::from("Winotch (desktop notch app)"));
+    let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(url)).ok()?;
+    client.GetStringAsync(&uri).ok()?.get().ok().map(|h| h.to_string())
+}

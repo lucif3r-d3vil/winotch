@@ -148,3 +148,28 @@ pub fn text() -> Option<String> {
         out
     }
 }
+
+/// Put files on the clipboard (CF_HDROP), so they paste into Explorer, chat apps and upload boxes.
+pub fn set_files(paths: &[String]) {
+    use windows::Win32::System::Ole::CF_HDROP;
+    use windows::Win32::UI::Shell::DROPFILES;
+    if paths.is_empty() { return; }
+    let hwnd = HWND(util::UI_HWND.load(std::sync::atomic::Ordering::Relaxed) as _);
+    let mut list: Vec<u16> = Vec::new();
+    for p in paths { list.extend(p.encode_utf16()); list.push(0); }
+    list.push(0);
+    let head = std::mem::size_of::<DROPFILES>();
+    unsafe {
+        let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, head + list.len() * 2) else { return };
+        let p = GlobalLock(h) as *mut u8;
+        if p.is_null() { return; }
+        let df = DROPFILES { pFiles: head as u32, fWide: true.into(), ..Default::default() };
+        std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, p, head);
+        std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, p.add(head), list.len() * 2);
+        let _ = GlobalUnlock(h);
+        if !open(hwnd) { return; }
+        let _ = EmptyClipboard();
+        let _ = SetClipboardData(CF_HDROP.0 as u32, HANDLE(h.0));
+        let _ = CloseClipboard();
+    }
+}

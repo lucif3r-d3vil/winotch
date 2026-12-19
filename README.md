@@ -100,31 +100,58 @@ Winotch's own volume pop-up replaces Windows' flyout, and notifications drop out
 <td><img src="docs/screenshots/clipboard.png" alt="Clipboard history"></td>
 <td><img src="docs/screenshots/banner.png" alt="A message banner dropping from the notch"><br><img src="docs/screenshots/hud.png" alt="Volume pop-up in the notch"></td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+
+### ⚙️ Settings
+Every option in one window: start with Windows, which display, fullscreen behaviour, theme, battery alerts, calendars, phone and Claude Code. Open it from the ⚙ in the notch, the tray icon or the Start menu.
+
+</td>
+<td width="50%" valign="top">
+
+### 🔋 Battery alerts
+A banner when this PC, your Bluetooth headphones, mice, controllers or your phone run low (you pick 10–30%), and when a charging laptop or phone is full.
+
+</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/settings-general.png" alt="Settings window, General section"></td>
+<td><img src="docs/screenshots/settings-alerts.png" alt="Settings window, Alerts and battery section"></td>
+</tr>
 </table>
 
-**And also:** 🗂️ a file shelf (drag files onto the notch, drag them out later) · ⏱️ timer and Pomodoro focus mode · 📊 CPU, GPU, RAM and disk stats · 📷 webcam mirror · 🟢 mic and camera privacy dots · 📅 calendar with a *Join* button for Teams, Meet, Zoom and Webex · ⬇️ download progress · ⌨️ **Ctrl+Alt+N** to open it, scroll on the notch for volume · 🎮 hides itself in fullscreen games.
+**And also:** 📅 **calendar links**: add Google, Outlook or iCloud calendars by their private iCal address, with no sign-in (recurring events and time zones included), and Home shows what's next · 🗂️ a file shelf (drag files onto the notch, then drag them out, *Open with*, show in folder, copy, send to your phone or zip them all) · ⏱️ timer and Pomodoro focus mode · 📊 CPU, GPU, RAM and disk stats · 📷 webcam mirror · 🟢 mic and camera privacy dots · 🔗 a *Join* button for Teams, Meet, Zoom and Webex events · ⬇️ download progress · ⌨️ **Ctrl+Alt+N** to open it, scroll on the notch for volume · 🎮 hides itself in fullscreen games.
 
 ## ⬇ Install
 
-1. Download `winotch.exe` from the [latest release](https://github.com/lucif3r-d3vil/winotch/releases/latest).
-2. Put it somewhere permanent, for example `%LOCALAPPDATA%\Programs\Winotch\`. If you connect Claude Code, its hooks point at this path.
-3. Double-click it. Winotch lives in the tray; hover the top-centre edge of the screen (or press **Ctrl+Alt+N**) to open the notch.
+**Installer (recommended):** download `Winotch-Setup-x.y.z.exe` from the [latest release](https://github.com/lucif3r-d3vil/winotch/releases/latest) and run it. It installs for your account only (no admin needed), adds Winotch to the Start menu and to *Apps → Installed apps*, and can start it when you sign in.
+
+**winget:**
+
+```
+winget install lucif3r-d3vil.Winotch
+```
+
+**Portable:** download `winotch.exe` from the same release and run it from anywhere. If you connect Claude Code, its hooks point at that exe, so keep it in one place.
+
+Winotch lives in the tray. Hover the top-centre edge of the screen (or press **Ctrl+Alt+N**) to open the notch.
 
 > [!TIP]
-> The exe is not code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"*. Click **More info → Run anyway**. You can also build it yourself (see below).
+> Winotch isn't code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"*. Click **More info → Run anyway**. You can also build it yourself (see below).
 
 > [!NOTE]
-> **Requirements:** Windows 11. Windows 10 (version 2004 or later) should work but is untested.
+> **Requirements:** Windows 10 (version 2004 or later) or Windows 11, 64-bit.
 
-### ⚙️ Optional features (all off until you turn them on)
+### ⚙️ Optional features (all off until you turn them on in Settings)
 
-| Feature | Where | What it changes |
+| Feature | Settings section | What it changes |
 |---|---|---|
-| Start with Windows | Tray menu | Adds a `HKCU\...\Run` entry |
-| Connect Claude Code | Tray menu | Adds Winotch's hooks to `~/.claude/settings.json` (a backup is saved first) |
-| Reply to Claude from the notch | Tray menu | After Claude finishes, its session waits up to 2 minutes for a reply typed in the notch. Leave this off if you run `claude -p` from scripts, or set `WINOTCH_NO_REPLY=1` for them |
-| Phone link | More → Phone → *Turn on phone link* | Listens on your local network (TCP/UDP 1714–1764). Windows may ask you to allow it on private networks |
-| Send copies to the phone | More → Phone | Sends what you copy on the PC to the paired phone |
+| Start with Windows | General | Adds a `HKCU\...\Run` entry (the installer offers this too) |
+| Connect Claude Code | Claude Code | Adds Winotch's hooks to `~/.claude/settings.json` (a backup is saved first) |
+| Reply to Claude from the notch | Claude Code | After Claude finishes, its session waits up to 2 minutes for a reply typed in the notch. Leave this off if you run `claude -p` from scripts, or set `WINOTCH_NO_REPLY=1` for them |
+| Phone link | Phone | Listens on your local network (TCP/UDP 1714–1764). Windows may ask you to allow it on private networks |
+| Send copies to the phone | Phone | Sends what you copy on the PC to the paired phone |
+| Calendar links | Calendar | Downloads each calendar you add from its provider every 15 minutes |
 
 ### 📱 Phone link setup
 
@@ -137,7 +164,7 @@ Winotch's own volume pop-up replaces Windows' flyout, and notifications drop out
 
 Winotch runs locally. It has no telemetry, no accounts and no cloud.
 
-- **Network:** the only internet request is to [lrclib.net](https://lrclib.net), which receives the title and artist of the song you're playing so Winotch can fetch synced lyrics. The phone link talks only to devices on your local networks (private ranges and Tailscale), over TLS.
+- **Network:** Winotch makes only these internet requests. [lrclib.net](https://lrclib.net) receives the title and artist of the song you're playing, to fetch synced lyrics. Calendar links you add are downloaded from their provider (Google, Outlook...). GitHub is asked for the latest version only when you click *Check for updates*. The phone link talks only to devices on your local networks (private ranges and Tailscale), over TLS.
 - **Phone link security:** each side has a self-signed certificate. When you pair, the phone's certificate is saved, and afterwards only that exact certificate is accepted (the KDE Connect model). Unpaired devices can only ask to pair; pairing requests are rate-limited, and packet size and connection counts are capped.
 - **What a paired phone can do:** what KDE Connect allows. It can send files (saved to Downloads and marked as downloaded from the internet, so Windows warns before running them), open `http(s)` links in your browser, set your clipboard, and control media and volume. Only pair phones you own.
 - **Local data Winotch reads:** Windows' notification history (`wpndatabase.db`, read-only), media sessions, your calendar (read-only), the clipboard, and the strip of screen behind the notch (for the Glass and Frost blur). All of this stays in memory; nothing is uploaded or saved, except the file shelf list and settings.
@@ -152,7 +179,9 @@ Found a security problem? Please open a [private security advisory](https://gith
 
 ## 🗑️ Uninstall
 
-Tray menu → **Uninstall Winotch...** removes the Claude Code hooks, the startup entry, the phone-link firewall rules (if any) and all of Winotch's data. Then delete `winotch.exe`.
+**Installed:** *Settings → Apps → Installed apps → Winotch → Uninstall* (or `winget uninstall lucif3r-d3vil.Winotch`). It removes the Claude Code hooks, the startup entry and the phone-link firewall rules (if any), and asks whether to delete your settings and paired phones too.
+
+**Portable:** *Settings → About → Uninstall...* (or the tray menu) does the same cleanup and deletes Winotch's data; then delete `winotch.exe`.
 
 ## 🔨 Build from source
 

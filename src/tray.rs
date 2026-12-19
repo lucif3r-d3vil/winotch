@@ -16,6 +16,7 @@ pub const ID_HOOKS: u32 = 103;
 pub const ID_QUIT: u32 = 104;
 pub const ID_OSD: u32 = 105;
 pub const ID_REPLY: u32 = 106;
+pub const ID_SETTINGS: u32 = 108;
 pub const ID_UNINSTALL: u32 = 107;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -43,7 +44,7 @@ pub fn app_icon(size: i32) -> HICON {
 pub fn add(hwnd: HWND) { unsafe { let _ = Shell_NotifyIconW(NIM_ADD, &data(hwnd)); } }
 pub fn remove(hwnd: HWND) { unsafe { let _ = Shell_NotifyIconW(NIM_DELETE, &data(hwnd)); } }
 
-fn startup_enabled() -> bool {
+pub fn startup_enabled() -> bool {
     RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN).and_then(|k| k.get_value::<String, _>("Winotch")).is_ok()
 }
 
@@ -62,6 +63,7 @@ pub fn on_message(hwnd: HWND, lp: LPARAM) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING, ID_OPEN as usize, w!("Open Winotch\tCtrl+Alt+N"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, w!("Settings..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING | if startup_enabled() { MF_CHECKED } else { MF_UNCHECKED }, ID_STARTUP as usize, w!("Start with Windows"));
         let osd = crate::settings::REPLACE_VOLUME_OSD.load(std::sync::atomic::Ordering::Relaxed);
@@ -144,6 +146,13 @@ pub fn uninstall(hwnd: HWND) -> bool {
     unsafe {
         if MessageBoxW(hwnd, &HSTRING::from(text), w!("Uninstall Winotch"), MB_OKCANCEL | MB_ICONWARNING) != IDOK { return false; }
     }
+    cleanup(true);
+    true
+}
+
+/// Remove Claude Code hooks, the startup entry, the phone-link firewall rules and (optionally)
+/// Winotch's data. Used by the tray's Uninstall and by the installer's uninstaller.
+pub fn cleanup(remove_data: bool) {
     if crate::agents::hooks_installed() {
         if let Err(e) = edit_hooks(false) { util::log(&format!("uninstall: hooks: {e}")); }
     }
@@ -157,11 +166,24 @@ pub fn uninstall(hwnd: HWND) -> bool {
         .args(["-NoProfile", "-Command", "if (Get-NetFirewallRule -DisplayName 'Winotch phone link*' -ErrorAction SilentlyContinue) { 'yes' }"])
         .creation_flags_hidden().output().map(|o| String::from_utf8_lossy(&o.stdout).contains("yes")).unwrap_or(false);
     if has_rules { ps("Remove-NetFirewallRule -DisplayName 'Winotch phone link*'", true); }
-    // data folders go once Winotch has exited (its log file is open until then)
-    let data = util::data_dir();
-    let agent_dir = crate::agents::dir();
-    ps(&format!("Start-Sleep 2; Remove-Item -LiteralPath '{}','{}' -Recurse -Force -ErrorAction SilentlyContinue", data.display(), agent_dir.display()), false);
-    true
+    if remove_data {
+        // data folders go once Winotch has exited (its log file is open until then)
+        let data = util::data_dir();
+        let agent_dir = crate::agents::dir();
+        ps(&format!("Start-Sleep 2; Remove-Item -LiteralPath '{}','{}' -Recurse -Force -ErrorAction SilentlyContinue", data.display(), agent_dir.display()), false);
+    }
+}
+
+/// After an install or upgrade: point existing Claude Code hooks and the startup entry at this exe.
+pub fn post_install() {
+    if crate::agents::hooks_installed() {
+        if let Err(e) = edit_hooks(true) { util::log(&format!("post-install: hooks: {e}")); }
+    }
+    if startup_enabled() {
+        if let (Ok(k), Ok(exe)) = (RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN, KEY_READ | KEY_WRITE), std::env::current_exe()) {
+            let _ = k.set_value("Winotch", &format!("\"{}\"", exe.display()));
+        }
+    }
 }
 
 trait Hidden { fn creation_flags_hidden(&mut self) -> &mut Self; }

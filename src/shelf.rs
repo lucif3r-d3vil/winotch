@@ -179,3 +179,61 @@ pub fn register(hwnd: HWND) {
     }
     std::mem::forget(t);
 }
+
+fn path_of(i: usize) -> Option<String> { state::with(|st| st.shelf.get(i).map(|s| s.path.clone())) }
+fn all_paths() -> Vec<String> { state::with(|st| st.shelf.iter().map(|s| s.path.clone()).collect()) }
+
+fn info(glyph: char, title: &str, body: String, open: Option<String>) {
+    state::with(|st| st.banner = Some((state::Banner::Info { glyph, title: title.into(), body, open }, std::time::Instant::now())));
+    util::wake();
+}
+
+/// "Open with" dialog for a shelf file.
+pub fn open_with(hwnd: HWND, i: usize) {
+    let Some(p) = path_of(i) else { return };
+    let file = HSTRING::from(p);
+    let info = OPENASINFO { pcszFile: windows::core::PCWSTR(file.as_ptr()), oaifInFlags: OAIF_EXEC | OAIF_ALLOW_REGISTRATION, ..Default::default() };
+    unsafe { let _ = SHOpenWithDialog(hwnd, &info); }
+}
+
+/// Show the file selected in Explorer.
+pub fn reveal(i: usize) {
+    let Some(p) = path_of(i) else { return };
+    let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{p}")).spawn();
+}
+
+/// Copy the file itself (not its path) to the clipboard.
+pub fn copy(i: Option<usize>) {
+    let paths = match i { Some(i) => path_of(i).into_iter().collect(), None => all_paths() };
+    let n = paths.len();
+    crate::clipboard::set_files(&paths);
+    info('\u{E8C8}', if n == 1 { "File copied" } else { "Files copied" }, "Paste it anywhere with Ctrl+V".into(), None);
+}
+
+pub fn send_to_phone(i: Option<usize>) {
+    let paths: Vec<std::path::PathBuf> = match i { Some(i) => path_of(i).into_iter().collect(), None => all_paths() }.into_iter().map(Into::into).collect();
+    std::thread::spawn(move || crate::phone::send_files(&paths));
+}
+
+/// Zip everything on the shelf into Downloads, then put the zip on the shelf.
+pub fn zip_all() {
+    let paths = all_paths();
+    if paths.is_empty() { return; }
+    std::thread::spawn(move || {
+        let t = util::local_now();
+        let Some(dir) = crate::downloads::downloads_dir() else { return };
+        let dest = dir.join(format!("Shelf {:04}-{:02}-{:02} {:02}{:02}{:02}.zip", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond));
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let list = paths.iter().map(|p| quote(p)).collect::<Vec<_>>().join(",");
+        let cmd = format!("Compress-Archive -LiteralPath {list} -DestinationPath {} -CompressionLevel Optimal", quote(&dest.display().to_string()));
+        use std::os::windows::process::CommandExt;
+        let ok = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &cmd])
+            .creation_flags(0x0800_0000).status().map(|s| s.success()).unwrap_or(false) && dest.exists();
+        if ok {
+            add(vec![dest.display().to_string()]);
+            info('\u{E8B7}', "Zipped", format!("{} items \u{2192} {}", paths.len(), dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), Some(dest.display().to_string()));
+        } else {
+            info('\u{E783}', "Couldn't zip the shelf", "A file may be open in another app".into(), None);
+        }
+    });
+}

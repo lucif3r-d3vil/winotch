@@ -4,11 +4,13 @@
 mod agents;
 mod audio;
 mod backdrop;
+mod battery;
 mod calendar;
 mod clipboard;
 mod devices;
 mod downloads;
 mod gfx;
+mod ics;
 mod imaging;
 mod kdc;
 mod media;
@@ -16,6 +18,7 @@ mod mirror;
 mod notif;
 mod phone;
 mod keys;
+mod prefs;
 mod privacy;
 mod settings;
 mod shelf;
@@ -39,15 +42,28 @@ fn main() {
     if args.get(1).map(|s| s == "hook").unwrap_or(false) {
         std::process::exit(agents::hook_main());
     }
+    // installer hooks: `post-install` (after install / upgrade), `cleanup [--data]` (uninstall)
+    if args.get(1).map(|s| s == "post-install").unwrap_or(false) { tray::post_install(); return; }
+    if args.get(1).map(|s| s == "cleanup").unwrap_or(false) { tray::cleanup(args.iter().any(|a| a == "--data")); return; }
     // `winotch.exe update-hooks`: refresh Winotch's entries in ~/.claude/settings.json (only if already connected)
     if args.get(1).map(|s| s == "update-hooks").unwrap_or(false) {
         if !agents::hooks_installed() { println!("not connected; nothing changed"); return; }
         match tray::edit_hooks(true) { Ok(()) => println!("hooks updated"), Err(e) => println!("error: {e}") }
         return;
     }
+    // `winotch.exe settings`: open the Settings window (of the running copy, if there is one)
+    let want_settings = args.get(1).map(|s| s == "settings").unwrap_or(false);
+    let section = args.get(2).map(|s| prefs::section_index(s)).unwrap_or(0);
     unsafe {
         let _m = CreateMutexW(None, true, w!("Winotch.SingleInstance"));
-        if GetLastError() == ERROR_ALREADY_EXISTS { return; }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if want_settings {
+                if let Ok(h) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("WinotchNotch"), None) {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(h, windows::Win32::UI::WindowsAndMessaging::WM_COMMAND, windows::Win32::Foundation::WPARAM(tray::ID_SETTINGS as usize | (section << 16)), windows::Win32::Foundation::LPARAM(0));
+                }
+            }
+            return;
+        }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // OLE (not just COM) for drag and drop on the file shelf
         if windows::Win32::System::Ole::OleInitialize(None).is_err() {
@@ -72,6 +88,8 @@ fn main() {
     stats::spawn();
     downloads::spawn();
     phone::spawn();
+    battery::spawn();
 
+    ui::OPEN_SETTINGS.store(if want_settings { section + 1 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
     ui::run();
 }

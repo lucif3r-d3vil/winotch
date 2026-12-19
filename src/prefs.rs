@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::{Align, Font, Gfx, C};
 use crate::theme::{self, Theme};
-use crate::{agents, battery, clipboard, ics, kdc, phone, settings, state, tray, util};
+use crate::{agents, ai, battery, clipboard, ics, kdc, meeting, phone, screenshots, settings, state, tray, util, weather, whisper};
 
 const W: f32 = 820.0;
 const H: f32 = 560.0;
@@ -22,11 +22,16 @@ const SIDE: f32 = 200.0;
 const TITLE: f32 = 52.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Section { General, Appearance, Alerts, Calendar, Phone, Claude, About }
-const SECTIONS: [(Section, &str, char); 7] = [
+enum Section { General, Appearance, Alerts, Calendar, Meetings, Extras, Phone, Claude, About }
+const SECTIONS: [(Section, &str, char); 9] = [
     (Section::General, "General", '\u{E713}'), (Section::Appearance, "Appearance", '\u{E790}'), (Section::Alerts, "Alerts & battery", '\u{EA8F}'),
-    (Section::Calendar, "Calendar", '\u{E787}'), (Section::Phone, "Phone", '\u{E8EA}'), (Section::Claude, "Claude Code", '\u{2733}'), (Section::About, "About", '\u{E946}'),
+    (Section::Calendar, "Calendar", '\u{E787}'), (Section::Meetings, "Meetings", '\u{E8AA}'), (Section::Extras, "Extras", '\u{E9CA}'),
+    (Section::Phone, "Phone", '\u{E8EA}'), (Section::Claude, "Claude Code", '\u{2733}'), (Section::About, "About", '\u{E946}'),
 ];
+
+/// The text boxes in Settings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fid { Calendar, City, Key, Model }
 
 #[derive(Clone, PartialEq, Debug)]
 enum Act {
@@ -34,7 +39,9 @@ enum Act {
     Startup, Osd, Fullscreen, Monitor(u8),
     Theme(Theme), Accent(usize),
     Battery, BatteryLow(u8), BatteryFull, NotifSettings,
-    CalField, CalAdd, CalRemove(usize), CalRefresh,
+    Field(Fid), CalAdd, CalRemove(usize), CalRefresh,
+    Meeting, Speech(u8), NotesBy(Option<ai::Provider>), SaveField, ClearKey, OpenNotes,
+    Weather, City, Units(bool), Rain, Shots, ShotsKeep(u8),
     PhoneLink, PhoneClip, PhoneUnpair(String),
     ClaudeConnect, ClaudeReply,
     Updates, Download, Repo, DataFolder, Uninstall,
@@ -53,6 +60,7 @@ struct Prefs {
     field: Vec<char>,
     caret: usize,
     focused: bool,
+    fid: Fid,
     note: Option<(String, bool)>,
     update: Option<Result<Option<String>, String>>,
 }
@@ -111,7 +119,7 @@ pub fn open() {
         // centre on the main display
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let _ = SetWindowPos(hwnd, None, (sw - gfx.pw) / 2, (sh - gfx.ph) / 2, gfx.pw, gfx.ph, SWP_NOZORDER | SWP_NOACTIVATE);
-        PREFS = Some(Box::new(Prefs { hwnd, gfx, scale, section: Section::General, hits: Vec::new(), mouse: (-1.0, -1.0), pressed: None, field: Vec::new(), caret: 0, focused: false, note: None, update: None }));
+        PREFS = Some(Box::new(Prefs { hwnd, gfx, scale, section: Section::General, hits: Vec::new(), mouse: (-1.0, -1.0), pressed: None, field: Vec::new(), caret: 0, focused: false, fid: Fid::Calendar, note: None, update: None }));
         SetTimer(hwnd, 1, 1000, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
@@ -147,7 +155,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(p) = me() {
                 p.mouse = xy(lp);
                 p.pressed = p.hit(p.mouse.0, p.mouse.1).map(|h| h.a.clone());
-                if p.pressed != Some(Act::CalField) && p.focused { p.focused = false; }
+                if !matches!(p.pressed, Some(Act::Field(_))) && p.focused { p.focused = false; }
                 SetCapture(hwnd);
                 p.render();
             }
@@ -214,8 +222,33 @@ impl Prefs {
             Act::BatteryFull => flip(&battery::FULL),
             Act::BatteryLow(v) => { battery::LOW.store(v, Ordering::Relaxed); settings::save(); }
             Act::NotifSettings => util::open("ms-settings:notifications"),
-            Act::CalField => { self.focused = true; unsafe { let _ = SetFocus(self.hwnd); } }
-            Act::CalAdd => self.add_calendar(),
+            Act::Field(f) => {
+                if !self.focused || self.fid != f {
+                    let init = match f {
+                        Fid::Calendar | Fid::Key => String::new(),
+                        Fid::City => weather::PLACE.lock().unwrap().clone().map(|p| p.0.split(',').next().unwrap_or("").to_string()).unwrap_or_default(),
+                        Fid::Model => notes_provider().map(ai::model).unwrap_or_default(),
+                    };
+                    self.field = init.chars().collect();
+                    self.caret = self.field.len();
+                }
+                self.fid = f;
+                self.focused = true;
+                unsafe { let _ = SetFocus(self.hwnd); }
+            }
+            Act::SaveField => self.commit(),
+            Act::Meeting => flip(&meeting::ENABLED),
+            Act::Speech(m) => { whisper::MODEL.store(m, Ordering::Relaxed); settings::save(); }
+            Act::NotesBy(p) => { ai::CONFIG.lock().unwrap().provider = p; settings::save(); self.focused = false; }
+            Act::ClearKey => { if let Some(p) = notes_provider() { ai::set_key(p, ""); settings::save(); self.note = Some(("Key removed".into(), true)); } }
+            Act::OpenNotes => { let d = meeting::notes_dir(); let _ = std::fs::create_dir_all(&d); util::open(&d.display().to_string()); }
+            Act::Weather => { flip(&weather::ENABLED); weather::changed(); }
+            Act::City => self.commit(),
+            Act::Units(f) => { weather::FAHRENHEIT.store(f, Ordering::Relaxed); settings::save(); weather::changed(); }
+            Act::Rain => flip(&weather::RAIN_ALERTS),
+            Act::Shots => flip(&screenshots::ENABLED),
+            Act::ShotsKeep(n) => { screenshots::KEEP.store(n, Ordering::Relaxed); settings::save(); }
+            Act::CalAdd => { self.fid = Fid::Calendar; self.add_calendar(); }
             Act::CalRemove(i) => {
                 let gone = { let mut l = ics::LINKS.lock().unwrap(); (i < l.len()).then(|| l.remove(i)) };
                 if let Some(u) = gone { ics::forget(&u); }
@@ -240,6 +273,138 @@ impl Prefs {
                 if tray::uninstall(self.hwnd) { util::post_main(WM_CLOSE); unsafe { let _ = DestroyWindow(self.hwnd); } }
             }
         }
+    }
+
+    /// Enter in a text box, or its Save button.
+    fn commit(&mut self) {
+        let text: String = self.field.iter().collect();
+        match self.fid {
+            Fid::Calendar => self.add_calendar(),
+            Fid::Key => {
+                let Some(p) = notes_provider() else { return };
+                if text.trim().is_empty() { return; }
+                if ai::set_key(p, &text) { settings::save(); self.note = Some(("Key saved, encrypted for your Windows account".into(), true)); }
+                else { self.note = Some(("Couldn't store the key".into(), false)); }
+                self.field.clear(); self.caret = 0; self.focused = false;
+            }
+            Fid::Model => {
+                let Some(p) = notes_provider() else { return };
+                ai::set_model(p, &text);
+                settings::save();
+                self.note = Some((format!("Notes will use {}", ai::model(p)), true));
+                self.focused = false;
+            }
+            Fid::City => {
+                if text.trim().is_empty() { return; }
+                self.note = Some(("Looking it up\u{2026}".into(), true));
+                self.focused = false;
+                let hwnd = self.hwnd.0 as isize;
+                std::thread::spawn(move || {
+                    util::init_mta();
+                    let res = weather::geocode(&text);
+                    let note = match res {
+                        Ok(place) => {
+                            let n = place.0.clone();
+                            *weather::PLACE.lock().unwrap() = Some(place);
+                            weather::ENABLED.store(true, Ordering::Relaxed);
+                            settings::save();
+                            weather::changed();
+                            (format!("Weather for {n}"), true)
+                        }
+                        Err(e) => (e, false),
+                    };
+                    if let Some(p) = me() { p.note = Some(note); }
+                    unsafe { let _ = PostMessageW(HWND(hwnd as _), WM_UPDATE, WPARAM(0), LPARAM(0)); }
+                });
+            }
+        }
+    }
+
+    /// A one-line text box. `masked` shows dots instead of the text.
+    fn text_field(&mut self, f: Fid, x: f32, y: f32, w: f32, placeholder: &str, masked: bool) {
+        let focused = self.focused && self.fid == f;
+        let k = self.button(Act::Field(f), x, y, w, 36.0);
+        self.gfx.rrect(x, y, w, 36.0, 9.0, card());
+        self.gfx.rrect_stroke(x + 0.5, y + 0.5, w - 1.0, 35.0, 9.0, if focused { theme::accent() } else if k > 0.0 { grey().a(0.5) } else { line() }, if focused { 2.0 } else { 1.0 });
+        let shown: Vec<char> = if focused { if masked { vec!['\u{2022}'; self.field.len()] } else { self.field.clone() } } else { Vec::new() };
+        let text: String = shown.iter().collect();
+        if text.is_empty() {
+            self.gfx.text(placeholder, x + 12.0, y, w - 24.0, 36.0, 12.5, 400, grey(), Align::Left);
+            if focused { self.gfx.line(x + 12.0, y + 10.0, x + 12.0, y + 26.0, theme::accent(), 1.5); }
+            return;
+        }
+        let before: String = shown[..self.caret.min(shown.len())].iter().collect();
+        let wb = self.gfx.text_width(&before, 12.5, 400);
+        let shift = (wb - (w - 34.0)).max(0.0);
+        self.gfx.push_clip(x + 10.0, y, w - 20.0, 36.0);
+        self.gfx.text(&text, x + 12.0 - shift, y, 4000.0, 36.0, 12.5, 400, ink(), Align::Left);
+        self.gfx.pop_clip();
+        self.gfx.line(x + 12.0 + wb - shift, y + 10.0, x + 12.0 + wb - shift, y + 26.0, theme::accent(), 1.5);
+    }
+
+    fn meetings(&mut self, x0: f32, cw: f32) {
+        let mut y = self.heading(x0, "Meetings", "A countdown before calls, a reminder a minute before, and notes when you ask for them");
+        let on = meeting::ENABLED.load(Ordering::Relaxed);
+        y = self.toggle_row(x0, cw, y, "Meeting mode", "For calendar events with a Teams, Meet, Zoom or Webex link", Act::Meeting, on, true);
+        let m = whisper::model();
+        let ready = whisper::model_ready(m) && whisper::engine_ready();
+        self.row_w(x0, cw, y, 62.0, "Speech recognition", if ready { "On this PC (whisper.cpp). Ready" } else { "On this PC (whisper.cpp). Downloads on first use" }, false, 300.0);
+        let opts = vec![(Act::Speech(0), whisper::Model::Base.label().to_string()), (Act::Speech(1), whisper::Model::Small.label().to_string())];
+        self.segmented(&opts, if m == whisper::Model::Small { 1 } else { 0 }, x0 + cw - 16.0, y + 16.0);
+        y += 70.0;
+        let prov = notes_provider();
+        self.row_w(x0, cw, y, 62.0, "Notes written by", if prov.is_some() { "Your API key; only the transcript is sent" } else { "Transcript only; nothing leaves this PC" }, false, 330.0);
+        let mut opts = vec![(Act::NotesBy(None), "None".to_string())];
+        for (p, name) in ai::PROVIDERS { opts.push((Act::NotesBy(Some(p)), name.to_string())); }
+        let sel = prov.and_then(|p| ai::PROVIDERS.iter().position(|x| x.0 == p)).map(|i| i + 1).unwrap_or(0);
+        self.segmented(&opts, sel, x0 + cw - 16.0, y + 16.0);
+        y += 70.0;
+        if let Some(p) = prov {
+            let has = ai::has_key(p);
+            self.gfx.text("API key", x0, y, 90.0, 36.0, 12.5, 600, grey(), Align::Left);
+            let fw = cw - 90.0 - 160.0;
+            self.text_field(Fid::Key, x0 + 90.0, y, fw, if has { "Saved \u{2022}\u{2022}\u{2022}\u{2022}  (paste a new one to replace it)" } else { p.key_hint() }, true);
+            let r = x0 + cw;
+            let sw = self.pill(Act::SaveField, "Save", r, y + 3.0, true);
+            if has { self.pill(Act::ClearKey, "Remove", r - sw - 8.0, y + 3.0, false); }
+            y += 46.0;
+            self.gfx.text("Model", x0, y, 90.0, 36.0, 12.5, 600, grey(), Align::Left);
+            let cur = ai::model(p);
+            self.text_field(Fid::Model, x0 + 90.0, y, fw, &cur, false);
+            if self.focused && self.fid == Fid::Model { self.pill(Act::SaveField, "Save", r, y + 3.0, true); }
+            else { self.gfx.text(&format!("default {}", p.default_model()), x0 + 90.0 + fw + 10.0, y, r - (x0 + 90.0 + fw + 10.0), 36.0, 11.0, 500, grey(), Align::Right); }
+            y += 50.0;
+        }
+        let lines = [
+            "Start notes from the meeting banner, the Home tab or the tray menu (works for any call).",
+            "Audio is recorded on this PC and deleted once transcribed. Let people know you're taking notes.",
+        ];
+        for l in lines { self.gfx.text(l, x0, y, cw, 18.0, 11.5, 400, grey(), Align::Left); y += 20.0; }
+        self.pill(Act::OpenNotes, "Open notes folder", x0 + cw, y + 4.0, false);
+    }
+
+    fn extras(&mut self, x0: f32, cw: f32) {
+        let mut y = self.heading(x0, "Weather & screenshots", "");
+        let on = weather::ENABLED.load(Ordering::Relaxed);
+        y = self.toggle_row(x0, cw, y, "Weather on Home", "From Open-Meteo: free, no account, about one request every 30 minutes", Act::Weather, on, true);
+        let place = weather::PLACE.lock().unwrap().clone();
+        self.gfx.text("City", x0, y, 60.0, 36.0, 12.5, 600, grey(), Align::Left);
+        let fw = cw - 60.0 - 200.0;
+        let ph = place.as_ref().map(|p| p.0.clone()).unwrap_or_else(|| "Type your city, then Enter".into());
+        self.text_field(Fid::City, x0 + 60.0, y, fw, &ph, false);
+        let setw = self.pill(Act::City, "Set", x0 + 60.0 + fw + 8.0 + 46.0, y + 3.0, true);
+        let _ = setw;
+        let f = weather::FAHRENHEIT.load(Ordering::Relaxed);
+        self.segmented(&[(Act::Units(false), "\u{00B0}C".into()), (Act::Units(true), "\u{00B0}F".into())], if f { 1 } else { 0 }, x0 + cw, y + 3.0);
+        y += 50.0;
+        y = self.toggle_row(x0, cw, y, "Rain alerts", "A banner when rain is about to start where you are", Act::Rain, weather::RAIN_ALERTS.load(Ordering::Relaxed), on);
+        y += 6.0;
+        let shots = screenshots::ENABLED.load(Ordering::Relaxed);
+        y = self.toggle_row(x0, cw, y, "Screenshots go to the shelf", "Print Screen, Win+Shift+S and Snipping Tool, ready to drag into chats", Act::Shots, shots, true);
+        self.row(x0, cw, y, 62.0, "Keep on the shelf", "Older ones leave the shelf; the files stay put", !shots);
+        let keep = screenshots::KEEP.load(Ordering::Relaxed);
+        let opts = vec![(Act::ShotsKeep(5), "Last 5".to_string()), (Act::ShotsKeep(10), "Last 10".to_string()), (Act::ShotsKeep(0), "All".to_string())];
+        if shots { self.segmented(&opts, match keep { 5 => 0, 10 => 1, _ => 2 }, x0 + cw - 16.0, y + 16.0); }
     }
 
     fn add_calendar(&mut self) {
@@ -292,7 +457,7 @@ impl Prefs {
 
     fn on_key(&mut self, vk: u16) -> bool {
         match vk {
-            x if x == VK_RETURN.0 => { self.add_calendar(); true }
+            x if x == VK_RETURN.0 => { self.commit(); true }
             x if x == VK_ESCAPE.0 => { self.focused = false; true }
             x if x == VK_BACK.0 => { if self.caret > 0 { self.caret -= 1; self.field.remove(self.caret); } true }
             x if x == VK_DELETE.0 => { if self.caret < self.field.len() { self.field.remove(self.caret); } true }
@@ -330,6 +495,8 @@ impl Prefs {
             Section::Appearance => self.appearance(x0, cw),
             Section::Alerts => self.alerts(x0, cw),
             Section::Calendar => self.calendar(x0, cw),
+            Section::Meetings => self.meetings(x0, cw),
+            Section::Extras => self.extras(x0, cw),
             Section::Phone => self.phone(x0, cw),
             Section::Claude => self.claude(x0, cw),
             Section::About => self.about(x0, cw),
@@ -505,23 +672,7 @@ impl Prefs {
         let mut y = self.heading(x0, "Calendar", "Add calendars by their private iCal link. No sign-in needed");
         // link field + Add
         let fw = cw - 90.0;
-        let k = self.button(Act::CalField, x0, y, fw, 40.0);
-        self.gfx.rrect(x0, y, fw, 40.0, 10.0, card());
-        self.gfx.rrect_stroke(x0 + 0.5, y + 0.5, fw - 1.0, 39.0, 10.0, if self.focused { theme::accent() } else if k > 0.0 { grey().a(0.5) } else { line() }, if self.focused { 2.0 } else { 1.0 });
-        let text: String = self.field.iter().collect();
-        if text.is_empty() {
-            self.gfx.text("Paste a calendar link (https:// or webcal://)", x0 + 14.0, y, fw - 28.0, 40.0, 12.5, 400, grey(), Align::Left);
-        } else {
-            // keep the caret in view: show the tail of long links
-            let before: String = self.field[..self.caret].iter().collect();
-            let wbefore = self.gfx.text_width(&before, 12.5, 400);
-            let shift = (wbefore - (fw - 40.0)).max(0.0);
-            self.gfx.push_clip(x0 + 12.0, y, fw - 24.0, 40.0);
-            self.gfx.text(&text, x0 + 14.0 - shift, y, 4000.0, 40.0, 12.5, 400, ink(), Align::Left);
-            self.gfx.pop_clip();
-            if self.focused { self.gfx.line(x0 + 14.0 + wbefore - shift, y + 11.0, x0 + 14.0 + wbefore - shift, y + 29.0, theme::accent(), 1.5); }
-        }
-        if self.focused && text.is_empty() { self.gfx.line(x0 + 14.0, y + 11.0, x0 + 14.0, y + 29.0, theme::accent(), 1.5); }
+        self.text_field(Fid::Calendar, x0, y + 2.0, fw, "Paste a calendar link (https:// or webcal://)", false);
         self.pill(Act::CalAdd, "Add", x0 + cw, y + 5.0, true);
         y += 56.0;
         let links = ics::LINKS.lock().unwrap().clone();
@@ -641,3 +792,5 @@ fn newer(a: &str, b: &str) -> bool {
     let p = |s: &str| s.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
     p(a) > p(b)
 }
+
+fn notes_provider() -> Option<ai::Provider> { ai::CONFIG.lock().unwrap().provider }

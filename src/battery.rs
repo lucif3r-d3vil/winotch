@@ -36,7 +36,7 @@ fn readings() -> Vec<(String, String, u8, bool, bool)> {
 
 fn alert(glyph: char, title: String, body: String) {
     util::log(&format!("battery: {title} ({body})"));
-    state::with(|st| if !st.focus { st.banner = Some((Banner::Info { glyph, title, body, open: None }, Instant::now())); });
+    state::with(|st| if !st.focus { st.show(Banner::Info { glyph, title, body, open: None }); });
     util::wake();
 }
 

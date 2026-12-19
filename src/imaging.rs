@@ -76,9 +76,16 @@ pub fn app_name(aumid: &str) -> Option<String> {
 }
 
 /// App icon (premultiplied BGRA) of an app user model id.
-pub fn app_icon(aumid: &str, size: i32) -> Option<Image> {
+pub fn app_icon(aumid: &str, size: i32) -> Option<Image> { icon_of(shell_item(aumid)?, size) }
+
+/// Icon of a file or program on disk.
+pub fn file_icon(path: &str, size: i32) -> Option<Image> {
+    let item: IShellItem = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()? };
+    icon_of(item, size)
+}
+
+fn icon_of(item: IShellItem, size: i32) -> Option<Image> {
     unsafe {
-        let item = shell_item(aumid)?;
         let f: IShellItemImageFactory = item.cast().ok()?;
         let hbm = f.GetImage(SIZE { cx: size, cy: size }, SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY).ok()?;
         let mut bm = BITMAP::default();

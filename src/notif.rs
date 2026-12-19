@@ -140,7 +140,7 @@ pub fn spawn() {
             let changed = state::with(|st| {
                 let changed = st.notifs.len() != list.len() || st.notifs.iter().zip(&list).any(|(a, b)| a.id != b.id);
                 st.notifs = list;
-                if let Some(n) = fresh.clone() { if !st.focus { st.banner = Some((Banner::Notif(n), Instant::now())); } }
+                if let Some(n) = fresh.clone() { if !st.focus { st.show(Banner::Notif(n)); } }
                 changed
             });
             if changed || fresh.is_some() { util::wake(); }

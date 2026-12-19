@@ -284,7 +284,7 @@ pub fn spawn() {
                     || st.agents.iter().zip(&agents).any(|(x, y)| x.session != y.session || x.state != y.state || x.msg != y.msg);
                 st.agents = agents;
                 st.approvals = approvals;
-                if let Some(a) = peek.clone() { if !st.focus { st.banner = Some((Banner::Agent(a), Instant::now())); } }
+                if let Some(a) = peek.clone() { if !st.focus { st.show(Banner::Agent(a)); } }
                 ch
             });
             if changed || peek.is_some() { util::wake(); }

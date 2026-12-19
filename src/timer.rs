@@ -57,15 +57,15 @@ pub fn spawn() {
         match phase {
             Phase::Focus => {
                 start(Phase::Break, BREAK_MIN);
-                state::with(|st| st.banner = Some((info("Focus session complete", "Nice work. Take a 5-minute break."), Instant::now())));
+                state::with(|st| st.show(info("Focus session complete", "Nice work. Take a 5-minute break.")));
             }
             Phase::Break => {
                 reset();
-                state::with(|st| st.banner = Some((info("Break's over", "Ready for another focus session?"), Instant::now())));
+                state::with(|st| st.show(info("Break's over", "Ready for another focus session?")));
             }
             Phase::Timer => {
                 reset();
-                state::with(|st| st.banner = Some((info("Timer done", "Time's up"), Instant::now())));
+                state::with(|st| st.show(info("Timer done", "Time's up")));
             }
         }
         util::wake();

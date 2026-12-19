@@ -30,6 +30,26 @@ pub fn load() {
     crate::battery::FULL.store(v.get("battery_full").and_then(|b| b.as_bool()).unwrap_or(true), Ordering::Relaxed);
     crate::battery::LOW.store(v.get("battery_low").and_then(|b| b.as_u64()).unwrap_or(20).clamp(5, 50) as u8, Ordering::Relaxed);
     *crate::ics::LINKS.lock().unwrap() = v.get("calendars").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|s| s.as_str()).filter_map(crate::ics::normalize).collect()).unwrap_or_default();
+    crate::screenshots::ENABLED.store(v.get("screenshots").and_then(|b| b.as_bool()).unwrap_or(true), Ordering::Relaxed);
+    crate::screenshots::KEEP.store(v.get("screenshots_keep").and_then(|b| b.as_u64()).unwrap_or(10).min(50) as u8, Ordering::Relaxed);
+    crate::weather::ENABLED.store(v.get("weather").and_then(|b| b.as_bool()).unwrap_or(false), Ordering::Relaxed);
+    crate::weather::RAIN_ALERTS.store(v.get("weather_rain").and_then(|b| b.as_bool()).unwrap_or(true), Ordering::Relaxed);
+    crate::weather::FAHRENHEIT.store(v.get("weather_unit").and_then(|b| b.as_str()) == Some("F"), Ordering::Relaxed);
+    if let Some(p) = v.get("weather_place") {
+        if let (Some(n), Some(la), Some(lo)) = (p.get("name").and_then(|x| x.as_str()), p.get("lat").and_then(|x| x.as_f64()), p.get("lon").and_then(|x| x.as_f64())) {
+            *crate::weather::PLACE.lock().unwrap() = Some((n.to_string(), la, lo));
+        }
+    }
+    crate::meeting::ENABLED.store(v.get("meeting_mode").and_then(|b| b.as_bool()).unwrap_or(true), Ordering::Relaxed);
+    crate::whisper::MODEL.store(if v.get("speech_model").and_then(|b| b.as_str()) == Some("small") { 1 } else { 0 }, Ordering::Relaxed);
+    {
+        let mut c = crate::ai::CONFIG.lock().unwrap();
+        c.provider = v.get("notes_provider").and_then(|p| p.as_str()).and_then(crate::ai::Provider::from_id);
+        c.keys = crate::ai::PROVIDERS.iter().filter_map(|(p, _)| {
+            let e = v.get("notes_keys")?.get(p.id())?;
+            Some((*p, e.get("key").and_then(|k| k.as_str()).unwrap_or("").to_string(), e.get("model").and_then(|k| k.as_str()).unwrap_or("").to_string()))
+        }).collect();
+    }
     crate::phone::CLIP_SYNC.store(v.get("phone_clipboard").and_then(|b| b.as_bool()).unwrap_or(false), Ordering::Relaxed);
     if let Some(t) = v.get("theme").and_then(|t| t.as_str()).and_then(theme::by_name) { theme::set_theme(t); }
     if let Some(a) = v.get("accent").and_then(|t| t.as_str()) {
@@ -51,6 +71,16 @@ pub fn save() {
         "battery_full": crate::battery::FULL.load(Ordering::Relaxed),
         "battery_low": crate::battery::LOW.load(Ordering::Relaxed),
         "calendars": crate::ics::LINKS.lock().unwrap().clone(),
+        "screenshots": crate::screenshots::ENABLED.load(Ordering::Relaxed),
+        "screenshots_keep": crate::screenshots::KEEP.load(Ordering::Relaxed),
+        "weather": crate::weather::ENABLED.load(Ordering::Relaxed),
+        "weather_rain": crate::weather::RAIN_ALERTS.load(Ordering::Relaxed),
+        "weather_unit": if crate::weather::FAHRENHEIT.load(Ordering::Relaxed) { "F" } else { "C" },
+        "meeting_mode": crate::meeting::ENABLED.load(Ordering::Relaxed),
+        "speech_model": if crate::whisper::MODEL.load(Ordering::Relaxed) == 1 { "small" } else { "base" },
+        "notes_provider": crate::ai::CONFIG.lock().unwrap().provider.map(|p| p.id()),
+        "notes_keys": crate::ai::CONFIG.lock().unwrap().keys.iter().map(|(p, k, m)| (p.id().to_string(), json!({"key": k, "model": m}))).collect::<serde_json::Map<String, Value>>(),
+        "weather_place": crate::weather::PLACE.lock().unwrap().clone().map(|(n, la, lo)| json!({"name": n, "lat": la, "lon": lo})),
     });
     let _ = std::fs::write(path(), serde_json::to_string_pretty(&v).unwrap_or_default());
 }

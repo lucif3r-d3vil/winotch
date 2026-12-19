@@ -33,7 +33,7 @@ fn name_of(dev: &str) -> String {
 }
 
 fn info(glyph: char, title: String, body: String, open: Option<String>) {
-    state::with(|st| if !st.focus { st.banner = Some((Banner::Info { glyph, title, body, open }, Instant::now())); });
+    state::with(|st| if !st.focus { st.show(Banner::Info { glyph, title, body, open }); });
     util::wake();
 }
 
@@ -60,7 +60,7 @@ pub fn on_disconnect(dev: &str) {
 
 pub fn pair_requested(_dev: &str, name: &str) {
     // shown even in focus mode: it needs an answer
-    state::with(|st| st.banner = Some((Banner::Info { glyph: GLYPH, title: format!("{name} wants to pair"), body: "Open the notch to compare the code and accept".into(), open: None }, Instant::now())));
+    state::with(|st| st.show(Banner::Info { glyph: GLYPH, title: format!("{name} wants to pair"), body: "Open the notch to compare the code and accept".into(), open: None }));
     util::wake();
 }
 
@@ -120,7 +120,7 @@ fn on_notification(dev: &str, p: &Value) {
         n2.icon = icon;
         st.phone_notifs.insert(0, n2.clone());
         st.phone_notifs.truncate(40);
-        if !silent && !st.focus { st.banner = Some((Banner::Phone(n2), Instant::now())); }
+        if !silent && !st.focus { st.show(Banner::Phone(n2)); }
     });
     util::wake();
     // app icon arrives as a small PNG payload

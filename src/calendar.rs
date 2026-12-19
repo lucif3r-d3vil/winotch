@@ -90,7 +90,9 @@ fn events(mut occ: Vec<Occ>) -> Vec<Event> {
         let dn = util::day_number(&local);
         let day = if dn == today_n { "Today".to_string() } else if dn == today_n + 1 { "Tomorrow".to_string() } else { util::WEEKDAYS[local.wDayOfWeek as usize][..3].to_string() };
         let when = if o.all_day { format!("{day} \u{00B7} All day") } else { format!("{day} \u{00B7} {}", util::clock12(local.wHour, local.wMinute)) };
-        out.push(Event { title: o.title, when, link: find_link(&o.texts), starts_in: (o.start - now) / 60, ongoing: o.start <= now });
+        // all-day entries never count as meetings (end == start)
+        let end = if o.all_day { o.start } else { o.end.max(o.start + 60) };
+        out.push(Event { title: o.title, when, link: find_link(&o.texts), starts_in: (o.start - now) / 60, ongoing: o.start <= now, start: o.start, end });
     }
     out
 }

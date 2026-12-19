@@ -18,6 +18,7 @@ pub const ID_OSD: u32 = 105;
 pub const ID_REPLY: u32 = 106;
 pub const ID_SETTINGS: u32 = 108;
 pub const ID_UNINSTALL: u32 = 107;
+pub const ID_NOTES: u32 = 109;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -64,6 +65,7 @@ pub fn on_message(hwnd: HWND, lp: LPARAM) {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING, ID_OPEN as usize, w!("Open Winotch\tCtrl+Alt+N"));
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, w!("Settings..."));
+        let _ = AppendMenuW(menu, MF_STRING, ID_NOTES as usize, if crate::meeting::recording() { w!("Stop meeting notes") } else { w!("Take meeting notes now") });
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING | if startup_enabled() { MF_CHECKED } else { MF_UNCHECKED }, ID_STARTUP as usize, w!("Start with Windows"));
         let osd = crate::settings::REPLACE_VOLUME_OSD.load(std::sync::atomic::Ordering::Relaxed);

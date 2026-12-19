@@ -74,7 +74,18 @@ pub struct Event {
     /// minutes until start (negative = already started)
     pub starts_in: i64,
     pub ongoing: bool,
+    /// unix seconds
+    pub start: i64,
+    pub end: i64,
 }
+
+/// The meeting (with a join link) that is about to start or running now.
+#[derive(Clone)]
+pub struct Meeting { pub title: String, pub link: Option<String>, pub start: i64, pub end: i64 }
+
+/// Meeting notes being recorded.
+#[derive(Clone)]
+pub struct Recording { pub title: String, pub since: Instant, pub end: i64 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AgentState { Working, Needs, Done }
@@ -234,6 +245,21 @@ impl Default for Audio {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HudKind { Volume }
 
+/// Current weather for the chosen place.
+#[derive(Clone)]
+pub struct Weather {
+    pub place: String, pub temp: f64, pub feels: f64, pub code: u32, pub day: bool,
+    /// next hours: (label, temperature, code, rain chance %, daytime)
+    pub hours: Vec<(String, f64, u32, u32, bool)>,
+    /// minutes until rain starts, if soon
+    pub rain_in: Option<i64>,
+    pub unit: char,
+}
+
+/// One program in the per-app volume mixer.
+#[derive(Clone)]
+pub struct MixApp { pub key: String, pub name: String, pub icon: Option<Image>, pub volume: f32, pub muted: bool, pub active: bool }
+
 #[derive(Clone)]
 pub struct ShelfItem {
     pub path: String,
@@ -323,10 +349,36 @@ pub struct State {
     pub transfers: Vec<(String, u64, u64, bool)>,
     /// the phone link could not open its network port (another KDE Connect running?)
     pub phone_error: Option<String>,
+    /// per-app volume (filled only while the mixer is on screen)
+    pub mixer: Vec<MixApp>,
+    pub weather: Option<Weather>,
+    pub meeting: Option<Meeting>,
+    pub recording: Option<Recording>,
+    /// meeting notes being written: (progress text, is error)
+    pub notes_status: Option<(String, bool)>,
 
     // transient UI triggers
     pub hud: Option<(HudKind, Instant)>,
     pub banner: Option<(Banner, Instant)>,
+    /// banners waiting for a meeting reminder to finish
+    pub queued: Vec<Banner>,
+}
+
+impl State {
+    /// Show a banner. A meeting reminder on screen isn't covered up: the new banner waits its turn.
+    pub fn show(&mut self, b: Banner) {
+        let meeting_up = matches!(&self.banner, Some((Banner::Meeting(_), t)) if t.elapsed() < std::time::Duration::from_secs(30));
+        if meeting_up && !matches!(b, Banner::Meeting(_)) {
+            if self.queued.len() < 4 { self.queued.push(b); }
+        } else {
+            self.banner = Some((b, Instant::now()));
+        }
+    }
+
+    /// Called by the UI when the current banner has run its time.
+    pub fn next_banner(&mut self) {
+        if !self.queued.is_empty() { let b = self.queued.remove(0); self.banner = Some((b, Instant::now())); }
+    }
 }
 
 #[derive(Clone)]
@@ -336,6 +388,8 @@ pub enum Banner {
     Phone(PhoneNotif),
     /// Winotch's own messages (timer, focus, downloads). `open` is a file to reveal on click.
     Info { glyph: char, title: String, body: String, open: Option<String> },
+    /// a meeting is about to start
+    Meeting(Meeting),
 }
 
 pub static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));

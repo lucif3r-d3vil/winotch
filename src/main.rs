@@ -2,6 +2,7 @@
 //! Winotch — a macOS-style notch for Windows.
 
 mod agents;
+mod ai;
 mod audio;
 mod backdrop;
 mod battery;
@@ -14,11 +15,14 @@ mod ics;
 mod imaging;
 mod kdc;
 mod media;
+mod meeting;
+mod mixer;
 mod mirror;
 mod notif;
 mod phone;
 mod keys;
 mod prefs;
+mod screenshots;
 mod privacy;
 mod settings;
 mod shelf;
@@ -30,6 +34,8 @@ mod toggles;
 mod tray;
 mod ui;
 mod util;
+mod weather;
+mod whisper;
 
 use windows::core::w;
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
@@ -57,6 +63,13 @@ fn main() {
     unsafe {
         let _m = CreateMutexW(None, true, w!("Winotch.SingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // `winotch.exe notes`: start or stop meeting notes in the running copy
+            if args.get(1).map(|s| s == "notes").unwrap_or(false) {
+                if let Ok(h) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("WinotchNotch"), None) {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(h, windows::Win32::UI::WindowsAndMessaging::WM_COMMAND, windows::Win32::Foundation::WPARAM(tray::ID_NOTES as usize), windows::Win32::Foundation::LPARAM(0));
+                }
+                return;
+            }
             if want_settings {
                 if let Ok(h) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("WinotchNotch"), None) {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(h, windows::Win32::UI::WindowsAndMessaging::WM_COMMAND, windows::Win32::Foundation::WPARAM(tray::ID_SETTINGS as usize | (section << 16)), windows::Win32::Foundation::LPARAM(0));
@@ -78,6 +91,7 @@ fn main() {
 
     media::spawn();
     audio::spawn();
+    mixer::spawn();
     notif::spawn();
     calendar::spawn();
     agents::spawn();
@@ -89,6 +103,9 @@ fn main() {
     downloads::spawn();
     phone::spawn();
     battery::spawn();
+    screenshots::spawn();
+    weather::spawn();
+    meeting::spawn();
 
     ui::OPEN_SETTINGS.store(if want_settings { section + 1 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
     ui::run();

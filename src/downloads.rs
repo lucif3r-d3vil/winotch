@@ -64,7 +64,7 @@ pub fn spawn() {
                 let final_path = if direct.exists() && !is_partial(&direct) { Some(direct) } else { newest_file(&dir) };
                 if let Some(f) = final_path {
                     let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    state::with(|st| st.banner = Some((Banner::Info { glyph: '\u{E896}', title: "Download complete".into(), body: name, open: Some(f.display().to_string()) }, Instant::now())));
+                    state::with(|st| st.show(Banner::Info { glyph: '\u{E896}', title: "Download complete".into(), body: name, open: Some(f.display().to_string()) }));
                 }
             }
             let changed = state::with(|st| { let ch = st.downloads.len() != now_partials.len() || !now_partials.is_empty(); st.downloads = now_partials; ch });

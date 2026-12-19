@@ -155,8 +155,70 @@ pub fn post_main(msg: u32) {
 /// HTTPS GET returning the body (call from a background thread).
 pub fn http_get(url: &str) -> Option<String> {
     use windows::core::HSTRING;
-    let client = windows::Web::Http::HttpClient::new().ok()?;
+    // some servers answer with an encoding WinINet can't decode (0x80072F8F); ask for plain bytes
+    let filter = windows::Web::Http::Filters::HttpBaseProtocolFilter::new().ok()?;
+    let _ = filter.SetAutomaticDecompression(false);
+    let client = windows::Web::Http::HttpClient::Create(&filter).ok()?;
     let _ = client.DefaultRequestHeaders().ok()?.UserAgent().ok()?.TryParseAdd(&HSTRING::from("Winotch (desktop notch app)"));
     let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(url)).ok()?;
-    client.GetStringAsync(&uri).ok()?.get().ok().map(|h| h.to_string())
+    match client.GetStringAsync(&uri).and_then(|op| op.get()) {
+        Ok(h) => Some(h.to_string()),
+        Err(e) => { log(&format!("http: {} failed: {} ({:?})", uri.Host().map(|h| h.to_string()).unwrap_or_default(), e.message(), e.code())); None }
+    }
+}
+
+/// HTTPS POST of a JSON body with extra headers; returns (status, body). Call from a background thread.
+pub fn http_post_json(url: &str, headers: &[(&str, &str)], body: &str) -> Result<(u16, String), String> {
+    use windows::core::HSTRING;
+    use windows::Web::Http::{HttpClient, HttpMethod, HttpRequestMessage, HttpStringContent};
+    use windows::Storage::Streams::UnicodeEncoding;
+    let err = |e: windows::core::Error| e.message().to_string();
+    let client = HttpClient::new().map_err(err)?;
+    let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(url)).map_err(err)?;
+    let req = HttpRequestMessage::Create(&HttpMethod::Post().map_err(err)?, &uri).map_err(err)?;
+    let h = req.Headers().map_err(err)?;
+    let _ = h.UserAgent().map_err(err)?.TryParseAdd(&HSTRING::from("Winotch (desktop notch app)"));
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("authorization") {
+            h.SetAuthorization(&windows::Web::Http::Headers::HttpCredentialsHeaderValue::Parse(&HSTRING::from(*v)).map_err(err)?).map_err(err)?;
+        } else {
+            h.TryAppendWithoutValidation(&HSTRING::from(*k), &HSTRING::from(*v)).map_err(err)?;
+        }
+    }
+    let content = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(body), UnicodeEncoding::Utf8, &HSTRING::from("application/json")).map_err(err)?;
+    req.SetContent(&content).map_err(err)?;
+    let resp = client.SendRequestAsync(&req).map_err(err)?.get().map_err(err)?;
+    let status = resp.StatusCode().map_err(err)?.0 as u16;
+    let text = resp.Content().map_err(err)?.ReadAsStringAsync().map_err(err)?.get().map_err(err)?.to_string();
+    Ok((status, text))
+}
+
+/// Encrypt a secret for this Windows user (DPAPI) and hex-encode it.
+pub fn protect(secret: &str) -> Option<String> {
+    use windows::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
+    unsafe {
+        let mut data = secret.as_bytes().to_vec();
+        let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_mut_ptr() };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        CryptProtectData(&input, windows::core::w!("Winotch"), None, None, None, 0, &mut out).ok()?;
+        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize);
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(out.pbData as _));
+        Some(hex)
+    }
+}
+
+/// Reverse of `protect`.
+pub fn unprotect(hex: &str) -> Option<String> {
+    use windows::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+    let mut bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
+    if bytes.is_empty() { return None; }
+    unsafe {
+        let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_mut_ptr() };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        CryptUnprotectData(&input, None, None, None, None, 0, &mut out).ok()?;
+        let s = String::from_utf8(std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec()).ok();
+        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(out.pbData as _));
+        s
+    }
 }

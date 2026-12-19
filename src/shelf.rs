@@ -184,7 +184,7 @@ fn path_of(i: usize) -> Option<String> { state::with(|st| st.shelf.get(i).map(|s
 fn all_paths() -> Vec<String> { state::with(|st| st.shelf.iter().map(|s| s.path.clone()).collect()) }
 
 fn info(glyph: char, title: &str, body: String, open: Option<String>) {
-    state::with(|st| st.banner = Some((state::Banner::Info { glyph, title: title.into(), body, open }, std::time::Instant::now())));
+    state::with(|st| st.show(state::Banner::Info { glyph, title: title.into(), body, open }));
     util::wake();
 }
 

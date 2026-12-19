@@ -34,6 +34,10 @@ pub fn on_update(hwnd: HWND) {
         let excl = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
         let hist = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
         if IsClipboardFormatAvailable(excl).is_ok() { return; }
+        // a Win+Shift+S snip: the screenshot watcher saves it if Snipping Tool doesn't
+        if IsClipboardFormatAvailable(windows::Win32::System::Ole::CF_DIB.0 as u32).is_ok() && from_snipping_tool() {
+            crate::screenshots::snip_on_clipboard();
+        }
         if !open(hwnd) { return; }
         let mut private = false;
         if IsClipboardFormatAvailable(hist).is_ok() {
@@ -171,5 +175,25 @@ pub fn set_files(paths: &[String]) {
         let _ = EmptyClipboard();
         let _ = SetClipboardData(CF_HDROP.0 as u32, HANDLE(h.0));
         let _ = CloseClipboard();
+    }
+}
+
+/// Did the snipping tool put the current clipboard contents there?
+fn from_snipping_tool() -> bool {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    unsafe {
+        let Ok(owner) = GetClipboardOwner() else { return false };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(owner, Some(&mut pid));
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        let exe = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+        ok && ["\\snippingtool.exe", "\\screenclippinghost.exe", "\\screensketch.exe"].iter().any(|n| exe.ends_with(n))
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "winotch"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "A MacBook-style notch for Windows"
 license = "MIT"
@@ -30,6 +30,7 @@ features = [
     "Storage_Streams",
     "Web_Http",
     "Web_Http_Headers",
+    "Web_Http_Filters",
     "ApplicationModel_Appointments",
     "Devices_Radios",
     "Win32_Foundation",
@@ -61,7 +62,7 @@ features = [
     "Win32_Media_Multimedia",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
-    "Win32_Security", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_Storage_FileSystem", "Win32_Media_MediaFoundation", "Win32_System_Performance", "Win32_System_Diagnostics_Debug",
+    "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_Storage_FileSystem", "Win32_Media_MediaFoundation", "Win32_System_Performance", "Win32_System_Diagnostics_Debug",
 ]
 
 [build-dependencies]

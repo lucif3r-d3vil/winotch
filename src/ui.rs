@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::{Align, Font, Gfx, C};
 use crate::state::{self, AgentState, Banner, DevKind, HudKind};
-use crate::{kdc, phone, backdrop, agents, audio, clipboard, downloads, keys, media, mirror, notif, settings, shelf, stats, timer, toggles, tray, util};
+use crate::{kdc, mixer, phone, backdrop, agents, audio, clipboard, downloads, keys, media, mirror, notif, settings, shelf, stats, timer, toggles, tray, util};
 use crate::state::Phase;
 use crate::theme::{self, accent, fill, grey, grey2, ground, ink};
 
@@ -30,6 +30,7 @@ pub const WIN_H: f32 = 320.0;
 const GREEN: C = C::rgb(48, 209, 88);
 const ORANGE: C = C::rgb(255, 159, 10);
 const RED: C = C::rgb(255, 69, 58);
+const BLUE: C = C::rgb(100, 180, 255);
 const CLAUDE: C = C::rgb(217, 119, 87);
 const PURPLE: C = C::rgb(94, 92, 230);
 const TEAL: C = C::rgb(100, 210, 255);
@@ -88,6 +89,10 @@ enum Action {
     PhoneRing, PhoneClip, PhoneClipSync, PhoneMedia(&'static str), PhoneEnable,
     /// open the reply box under a phone notification (key)
     PhoneReply(String), PhoneDismiss(String), ClearPhone,
+    /// Controls: show apps (true) or devices in the right column
+    ControlsView(bool), AppVol(usize), AppMute(usize), OpenMixer,
+    /// meeting notes: start for the current meeting / stop
+    NotesStart, NotesStop,
 }
 
 /// Text boxes in the notch.
@@ -138,6 +143,8 @@ struct App {
     input: Option<Input>,
     /// the notch has keyboard focus (only while a text box is in use)
     focused: bool,
+    /// Controls tab shows the app mixer instead of devices
+    apps_view: bool,
     prev_fg: HWND,
     high_surrogate: Option<u16>,
     quiz: Option<Quiz>,
@@ -180,7 +187,7 @@ pub fn run() {
             hits: Vec::new(), mouse: (-1.0, -1.0), mouse_in: false, pressed: None, press_at: (0.0, 0.0), drag: None,
             last: Instant::now(), t: 0.0, dirty: true, banner_clicked: false,
             last_vol_send: Instant::now(), fullscreen_checked: Instant::now() - Duration::from_secs(5), more: Tab::Controls,
-            input: None, focused: false, prev_fg: HWND::default(), high_surrogate: None, quiz: None,
+            input: None, focused: false, apps_view: false, prev_fg: HWND::default(), high_surrogate: None, quiz: None,
         }));
         place();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -274,6 +281,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     settings::save();
                 }
                 tray::ID_QUIT => { DestroyWindow(hwnd).ok(); }
+                tray::ID_NOTES => { if crate::meeting::recording() { crate::meeting::stop(); } else { let m = state::with(|st| st.meeting.clone()); crate::meeting::start(m); } }
                 tray::ID_SETTINGS => crate::prefs::open_at((wp.0 >> 16) & 0xFFFF),
                 tray::ID_REPLY => {
                     let on = !settings::CLAUDE_REPLY.load(std::sync::atomic::Ordering::Relaxed);
@@ -306,7 +314,8 @@ impl App {
             Mode::Hidden => (190.0, 0.0, 10.0),
             Mode::Compact => {
                 let busy = st.media.playing || !st.approvals.is_empty() || st.agents.iter().any(|a| a.state != AgentState::Done)
-                    || st.timer.is_some() || !st.downloads.is_empty() || !st.transfers.is_empty() || phone_playing(st);
+                    || st.timer.is_some() || !st.downloads.is_empty() || !st.transfers.is_empty() || phone_playing(st)
+                    || st.meeting.is_some() || st.recording.is_some() || st.notes_status.is_some();
                 (if busy { 296.0 } else { 150.0 }, 32.0, 11.0)
             }
             Mode::Banner => (450.0, 80.0, 26.0),
@@ -382,10 +391,14 @@ impl App {
         }
 
         // ---- mode
-        let st = state::STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = state::STATE.lock().unwrap_or_else(|e| e.into_inner());
         let hud = st.hud.map(|(_, t)| t.elapsed() < Duration::from_millis(1700)).unwrap_or(false);
-        let banner = !self.banner_clicked && st.banner.as_ref().map(|(_, t)| t.elapsed() < Duration::from_millis(5200)).unwrap_or(false);
-        if st.banner.as_ref().map(|(_, t)| t.elapsed() > Duration::from_millis(5200)).unwrap_or(true) { self.banner_clicked = false; }
+        let life = |b: &Banner| Duration::from_millis(if matches!(b, Banner::Meeting(_)) { 30_000 } else { 5200 });
+        let banner = !self.banner_clicked && st.banner.as_ref().map(|(b, t)| t.elapsed() < life(b)).unwrap_or(false);
+        if st.banner.as_ref().map(|(b, t)| t.elapsed() > life(b)).unwrap_or(true) {
+            self.banner_clicked = false;
+            if !st.queued.is_empty() { st.next_banner(); }
+        }
         let compact = st.approvals.iter().any(|a| a.blocking()) || st.media.playing || st.agents.iter().any(|a| a.state != AgentState::Done) || st.privacy.any()
             || st.timer.is_some() || !st.downloads.is_empty() || !st.transfers.is_empty() || phone_playing(&st);
         let mode = if self.expanded { Mode::Expanded }
@@ -441,6 +454,7 @@ impl App {
                     Banner::Info { glyph, .. } if glyph == phone::GLYPH => { self.more = Tab::Phone; Tab::Phone }
                     Banner::Info { open: None, .. } => Tab::Timer,
                     Banner::Info { .. } => self.tab,
+                    Banner::Meeting(_) => Tab::Home,
                 };
             }
         } else if self.tab == Tab::Alerts || self.tab == Tab::Agents {
@@ -473,6 +487,12 @@ impl App {
                     state::with(|st| st.audio.volume = f);
                     self.last_vol_send = Instant::now();
                 }
+                if let Action::AppVol(i) = act {
+                    if self.last_vol_send.elapsed() > Duration::from_millis(30) {
+                        if let Some(k) = state::with(|st| st.mixer.get(i).map(|m| m.key.clone())) { mixer::send(mixer::Cmd::Volume(k, f)); }
+                        self.last_vol_send = Instant::now();
+                    }
+                }
             }
         }
         self.dirty = true;
@@ -482,7 +502,7 @@ impl App {
         if std::env::var_os("WINOTCH_DEBUG").is_some() { util::log(&format!("down at {:?}: {:?} ({} hits, mode {:?})", self.mouse, self.hit(self.mouse.0, self.mouse.1).map(|h| h.a.clone()), self.hits.len(), self.shown)); }
         let Some(h) = self.hit(self.mouse.0, self.mouse.1) else { return };
         let a = h.a.clone();
-        if matches!(a, Action::Seek | Action::Volume) {
+        if matches!(a, Action::Seek | Action::Volume | Action::AppVol(_)) {
             let f = ((self.mouse.0 - h.x) / h.w).clamp(0.0, 1.0);
             self.drag = Some((a, f));
             unsafe { SetCapture(self.hwnd); }
@@ -502,6 +522,9 @@ impl App {
                     media::command(media::Cmd::Seek(f as f64 * dur));
                 }
                 Action::Volume => audio::send(audio::Cmd::SetVolume(f)),
+                Action::AppVol(i) => {
+                    if let Some(k) = state::with(|st| { let k = st.mixer.get(i).map(|m| m.key.clone()); if let Some(m) = st.mixer.get_mut(i) { m.volume = f; m.muted = false; } k }) { mixer::send(mixer::Cmd::Volume(k, f)); }
+                }
                 _ => {}
             }
             return;
@@ -568,7 +591,12 @@ impl App {
             Action::ShelfPhone(i) => shelf::send_to_phone(i),
             Action::ShelfZip => shelf::zip_all(),
             Action::Settings => { self.expanded = false; self.pinned = false; crate::prefs::open(); }
-            Action::Seek | Action::Volume => {}
+            Action::Seek | Action::Volume | Action::AppVol(_) => {}
+            Action::NotesStart => { let m = state::with(|st| st.meeting.clone()); crate::meeting::start(m); }
+            Action::NotesStop => crate::meeting::stop(),
+            Action::OpenMixer => { self.tab = Tab::Controls; self.more = Tab::Controls; self.apps_view = true; self.expanded = true; mixer::want(); }
+            Action::ControlsView(apps) => { self.apps_view = apps; if apps { mixer::want(); } }
+            Action::AppMute(i) => { if let Some(k) = state::with(|st| st.mixer.get(i).map(|m| m.key.clone())) { mixer::send(mixer::Cmd::Mute(k)); } }
             Action::Field(f) => self.focus_field(f),
             Action::PhonePair(id) => kdc::request_pair(&id),
             Action::PhoneAccept(id) => kdc::accept_pair(&id),
@@ -795,6 +823,26 @@ impl App {
             self.gfx.icon(Font::Symbol, '\u{2733}', x0 + 22.0, cy, 13.0, CLAUDE.a(a));
             let pulse = 0.65 + 0.35 * (self.t * 4.0).sin();
             self.gfx.text("Needs you", x0 + 40.0, 0.0, right - x0 - 46.0, h, 12.0, 600, ORANGE.a(a * pulse), Align::Right);
+        } else if let Some(r) = st.recording.clone() {
+            let pulse = 0.55 + 0.45 * (self.t * 2.5).sin().abs();
+            self.gfx.circle(x0 + 21.0, cy, 5.0, RED.a(a * pulse));
+            self.gfx.text("Taking notes", x0 + 34.0, 0.0, 120.0, h, 12.0, 600, RED.a(a), Align::Left);
+            self.gfx.text(&util::mmss(r.since.elapsed().as_secs_f64()), x0 + 40.0, 0.0, right - x0 - 46.0, h, 13.0, 600, ink().a(a), Align::Right);
+        } else if let Some((s, _)) = st.notes_status.clone() {
+            let spin = (self.t * 0.9).fract();
+            self.gfx.circle(x0 + 21.0, cy, 9.0, accent().a(a * 0.25));
+            self.gfx.arc_from(x0 + 21.0, cy, 9.0, spin, 0.3, accent().a(a), 2.2);
+            self.gfx.text(&s, x0 + 38.0, 0.0, right - x0 - 44.0, h, 11.5, 600, ink().a(a * 0.9), Align::Right);
+        } else if let Some(m) = st.meeting.clone() {
+            let now = util::unix_now() as i64;
+            self.gfx.icon(Font::Icons, '\u{E8AA}', x0 + 21.0, cy, 12.0, accent().a(a));
+            let (label, col) = if m.start > now {
+                let mins = ((m.start - now) + 59) / 60;
+                (if mins <= 1 { "now".to_string() } else { format!("in {mins} min") }, accent())
+            } else { (util::mmss((now - m.start) as f64), ink()) };
+            let lw = self.gfx.text_width(&label, 12.5, 600);
+            self.gfx.text(&m.title, x0 + 36.0, 0.0, right - x0 - 50.0 - lw, h, 12.0, 600, ink().a(a * 0.9), Align::Left);
+            self.gfx.text(&label, x0 + 40.0, 0.0, right - x0 - 46.0, h, 12.5, 600, col.a(a), Align::Right);
         } else if let Some(t) = st.timer.clone() {
             let col = phase_color(t.phase);
             let frac = (t.left() / t.total.max(1.0)) as f32;
@@ -857,6 +905,8 @@ impl App {
         self.gfx.rrect(bx, cy - 3.0, (bw * fill).max(6.0), 6.0, 3.0, ink().a(a * if st.muted { 0.0 } else { 1.0 }));
         let pct = if st.muted { "Muted".to_string() } else { format!("{}", (v * 100.0).round() as i32) };
         self.gfx.text(&pct, x0 + w - 52.0, 0.0, 36.0, h, 12.0, 600, grey().a(a), Align::Right);
+        // click the pop-up for the per-app mixer
+        self.hits.push(Hit { x: x0, y: 0.0, w, h, a: Action::OpenMixer });
     }
 
     fn draw_banner(&mut self, st: &Snap, x0: f32, w: f32, a: f32) {
@@ -892,6 +942,31 @@ impl App {
                 let title = match g.state { AgentState::Needs => "Needs your attention", _ => "Finished" };
                 self.gfx.text(title, tx, 30.0, tw, 19.0, 13.5, 600, ink().a(a), Align::Left);
                 self.gfx.text(&util::truncate(&g.msg, 90), tx, 49.0, tw, 18.0, 12.5, 400, grey().a(a), Align::Left);
+            }
+            Banner::Meeting(m) => {
+                self.gfx.circle(x0 + 40.0, 40.0, 20.0, accent().a(a * 0.2));
+                self.gfx.icon(Font::Icons, '\u{E8AA}', x0 + 40.0, 40.0, 16.0, accent().a(a));
+                let now = util::unix_now() as i64;
+                let when = if m.start > now + 30 { format!("Starts in {} min", (m.start - now + 59) / 60) } else { "Starting now".to_string() };
+                self.gfx.text(&when, tx, 12.0, tw, 16.0, 11.5, 500, grey().a(a), Align::Left);
+                self.gfx.text(&m.title, tx, 28.0, tw, 19.0, 13.5, 600, ink().a(a), Align::Left);
+                self.hits.push(Hit { x: x0, y: 0.0, w, h: 80.0, a: Action::BannerClick });
+                // buttons along the bottom
+                let mut bx = tx;
+                let rec = st.recording.is_some();
+                let buttons: Vec<(Action, String, bool)> = [
+                    m.link.clone().map(|l| (Action::Open(l), "Join".to_string(), true)),
+                    Some((Action::Mic, if st.mic_muted { "Unmute mic".to_string() } else { "Mute mic".to_string() }, false)),
+                    Some(if rec { (Action::NotesStop, "Stop notes".to_string(), false) } else { (Action::NotesStart, "Take notes".to_string(), false) }),
+                ].into_iter().flatten().collect();
+                for (act, label, primary) in buttons {
+                    let bw = self.gfx.text_width(&label, 11.5, 600) + 22.0;
+                    let k = self.button(act, bx, 50.0, bw, 22.0);
+                    self.gfx.rrect(bx, 50.0, bw, 22.0, 11.0, if primary { accent().a(a * (0.8 + 0.2 * k)) } else { ink().a(a * (0.1 + 0.06 * (k - 0.82).max(0.0) / 0.18)) });
+                    self.gfx.text(&label, bx, 50.0, bw, 22.0, 11.5, 600, (if primary { ONACC } else { ink() }).a(a), Align::Center);
+                    bx += bw + 6.0;
+                }
+                return;
             }
             Banner::Info { glyph, title, body, open } => {
                 let col = if open.is_some() { accent() } else { ORANGE };
@@ -1249,6 +1324,33 @@ impl App {
             if is_today { self.gfx.circle(x + cell / 2.0, 93.0, 12.0, RED.a(a)); }
             self.gfx.text(&d.wDay.to_string(), x, 84.0, cell, 18.0, 13.0, if is_today { 700 } else { 500 }, (if is_today { ONACC } else { ink().a(0.85) }).a(a), Align::Center);
         }
+        // weather, top right of the calendar; hover for the next hours
+        if let Some(wx) = &st.weather {
+            let t = format!("{}\u{00B0}", wx.temp.round() as i64);
+            let tw_ = self.gfx.text_width(&t, 14.0, 600);
+            let gx = cx0 + cw - tw_ - 20.0;
+            self.gfx.icon(Font::Symbol, crate::weather::glyph(wx.code, wx.day), gx, 54.0, 13.0, ink().a(a * 0.9));
+            self.gfx.text(&t, cx0 + cw - tw_ - 4.0, 44.0, tw_ + 4.0, 20.0, 14.0, 600, ink().a(a), Align::Right);
+            if self.hot(gx - 14.0, 42.0, cx0 + cw - gx + 14.0, 24.0) {
+                // forecast card over the calendar
+                self.gfx.rrect(cx0 - 6.0, 66.0, cw + 12.0, 118.0, 12.0, ground().a(a));
+                self.gfx.rrect(cx0 - 6.0, 66.0, cw + 12.0, 118.0, 12.0, fill().a(a * 1.4));
+                let desc = crate::weather::describe(wx.code);
+                self.gfx.text(&format!("{} \u{00B7} {desc}", wx.place), cx0 + 4.0, 72.0, cw - 8.0, 18.0, 12.0, 600, ink().a(a), Align::Left);
+                let rain = match wx.rain_in { Some(m) => format!("Rain in about {m} min"), None => format!("Feels like {}\u{00B0}", wx.feels.round() as i64) };
+                self.gfx.text(&rain, cx0 + 4.0, 90.0, cw - 8.0, 16.0, 11.0, 500, grey().a(a), Align::Left);
+                let n = wx.hours.len().min(6).max(1);
+                let colw = cw / n as f32;
+                for (i, (label, temp, code, pop, day)) in wx.hours.iter().take(6).enumerate() {
+                    let x = cx0 + i as f32 * colw;
+                    self.gfx.text(label, x, 112.0, colw, 14.0, 10.0, 600, grey().a(a), Align::Center);
+                    self.gfx.icon(Font::Symbol, crate::weather::glyph(*code, *day), x + colw / 2.0, 138.0, 12.0, ink().a(a * 0.9));
+                    self.gfx.text(&format!("{}\u{00B0}", temp.round() as i64), x, 150.0, colw, 16.0, 12.0, 600, ink().a(a), Align::Center);
+                    if *pop >= 20 { self.gfx.text(&format!("{pop}%"), x, 165.0, colw, 14.0, 10.0, 600, BLUE.a(a), Align::Center); }
+                }
+                return;
+            }
+        }
         let mut y = 116.0;
         if st.events.is_empty() {
             self.gfx.text("No events this week", cx0, y + 4.0, cw, 18.0, 12.5, 500, grey().a(a), Align::Left);
@@ -1257,7 +1359,17 @@ impl App {
         for e in st.events.iter().take(2) {
             self.gfx.rrect(cx0, y + 3.0, 3.0, 32.0, 1.5, accent().a(a));
             let join = e.link.clone().filter(|_| e.ongoing || e.starts_in <= 10);
-            let tw2 = if join.is_some() { cw - 60.0 } else { cw - 10.0 };
+            let is_meeting = st.meeting.as_ref().map(|m| m.start == e.start && m.title == e.title).unwrap_or(false);
+            let notes_w = if is_meeting { 30.0 } else { 0.0 };
+            let tw2 = if join.is_some() { cw - 60.0 - notes_w } else { cw - 10.0 - notes_w };
+            if is_meeting {
+                let rec = st.recording.is_some();
+                let nx = cx0 + cw - if join.is_some() { 82.0 } else { 28.0 };
+                let act = if rec { Action::NotesStop } else { Action::NotesStart };
+                let k = self.button(act, nx, y + 7.0, 26.0, 24.0);
+                self.gfx.rrect(nx, y + 7.0, 26.0, 24.0, 12.0, (if rec { RED } else { ink() }).a(a * if rec { 0.85 } else { 0.1 + 0.08 * (k - 0.82).max(0.0) / 0.18 }));
+                if rec { self.gfx.rrect(nx + 9.0, y + 15.0, 8.0, 8.0, 2.0, ONACC.a(a)); } else { self.gfx.icon(Font::Icons, '\u{E70B}', nx + 13.0, y + 19.0, 11.0, ink().a(a)); }
+            }
             self.gfx.text(&e.title, cx0 + 10.0, y + 1.0, tw2, 18.0, 12.5, 600, ink().a(a), Align::Left);
             self.gfx.text(&e.when, cx0 + 10.0, y + 19.0, tw2, 16.0, 11.0, 500, grey().a(a), Align::Left);
             if let Some(link) = join {
@@ -1734,10 +1846,48 @@ impl App {
         self.gfx.icon(Font::Icons, '\u{E767}', sx + 15.0, sy + sh / 2.0, 11.0, ground().a(a * 0.7));
         self.hits.push(Hit { x: sx, y: sy, w: sw, h: sh, a: Action::Volume });
 
-        // devices
+        // devices / per-app volume
         let (dx, dw) = (x0 + 306.0, w - 306.0 - 26.0);
         self.gfx.line(dx - 16.0, 50.0, dx - 16.0, 220.0, ink().a(a * 0.08), 1.0);
-        self.gfx.text("Devices", dx, 44.0, dw, 20.0, 14.0, 600, ink().a(a), Align::Left);
+        let mut sx = dx - 4.0;
+        for (label, apps) in [("Devices", false), ("Apps", true)] {
+            let tw = self.gfx.text_width(label, 13.0, 600) + 18.0;
+            let k = self.button(Action::ControlsView(apps), sx, 42.0, tw, 24.0);
+            let on = self.apps_view == apps;
+            if on { self.gfx.rrect(sx, 42.0, tw, 24.0, 12.0, ink().a(a * 0.12)); }
+            self.gfx.text(label, sx, 42.0, tw, 24.0, 13.0, 600, (if on { ink() } else { grey().a(k) }).a(a), Align::Center);
+            sx += tw + 4.0;
+        }
+        if self.apps_view {
+            mixer::want();
+            if st.mixer.is_empty() {
+                self.gfx.text("No apps are playing sound", dx, 74.0, dw, 18.0, 12.0, 400, grey().a(a), Align::Left);
+                self.gfx.text("Spotify, browsers, Discord and games show up here", dx, 92.0, dw, 18.0, 11.5, 400, grey2().a(a), Align::Left);
+            }
+            let mut y = 72.0;
+            for (i, m) in st.mixer.iter().take(4).enumerate() {
+                self.gfx.rrect(dx, y, dw, 30.0, 10.0, fill().a(a));
+                match &m.icon {
+                    Some(img) => self.gfx.image(img, dx + 8.0, y + 6.0, 18.0, 18.0, 4.0, a),
+                    None => self.gfx.icon(Font::Icons, '\u{E767}', dx + 17.0, y + 15.0, 11.0, ink().a(a * 0.8)),
+                }
+                let name_w = 112.0;
+                self.gfx.text(&m.name, dx + 32.0, y, name_w, 30.0, 12.0, 500, (if m.active { ink() } else { grey() }).a(a), Align::Left);
+                let (bx, bw) = (dx + 32.0 + name_w + 8.0, dw - (32.0 + name_w + 8.0) - 36.0);
+                let v = match self.drag { Some((Action::AppVol(j), f)) if j == i => f, _ => if m.muted { 0.0 } else { m.volume } };
+                self.gfx.rrect(bx, y + 12.0, bw, 6.0, 3.0, ink().a(a * 0.16));
+                self.gfx.rrect(bx, y + 12.0, (bw * v).max(6.0), 6.0, 3.0, ink().a(a * if m.muted { 0.0 } else { 0.9 }));
+                self.gfx.circle(bx + bw * v, y + 15.0, 5.5, ink().a(a));
+                self.hits.push(Hit { x: bx - 4.0, y: y + 4.0, w: bw + 8.0, h: 22.0, a: Action::AppVol(i) });
+                let mx = dx + dw - 26.0;
+                let k = self.button(Action::AppMute(i), mx, y + 3.0, 24.0, 24.0);
+                let g = if m.muted { '\u{E74F}' } else { '\u{E767}' };
+                self.gfx.icon(Font::Icons, g, mx + 12.0, y + 15.0, 11.0, (if m.muted { RED } else { grey() }).a(a * (0.7 + 0.3 * k)));
+                y += 34.0;
+            }
+            if st.mixer.len() > 4 { self.gfx.text(&format!("+{} more in Windows' volume mixer", st.mixer.len() - 4), dx, y, dw, 16.0, 11.0, 500, grey2().a(a), Align::Right); }
+            return;
+        }
         if st.devices.is_empty() {
             self.gfx.text("No battery-powered devices connected", dx, 70.0, dw, 18.0, 12.0, 400, grey().a(a), Align::Left);
             self.gfx.text("Bluetooth headphones and controllers show up here", dx, 88.0, dw, 18.0, 11.5, 400, grey2().a(a), Align::Left);
@@ -1789,6 +1939,11 @@ struct Snap {
     phone_media: Option<state::PhoneMedia>,
     transfers: Vec<(String, u64, u64, bool)>,
     phone_error: Option<String>,
+    mixer: Vec<state::MixApp>,
+    weather: Option<state::Weather>,
+    meeting: Option<state::Meeting>,
+    recording: Option<state::Recording>,
+    notes_status: Option<(String, bool)>,
 }
 
 impl Snap {
@@ -1802,6 +1957,8 @@ impl Snap {
             mirror: s.mirror.clone(), mirror_status: s.mirror_status.clone(),
             phones: s.phones.clone(), phone_notifs: s.phone_notifs.clone(), phone_media: s.phone_media.clone(),
             transfers: s.transfers.clone(), phone_error: s.phone_error.clone(),
+            mixer: s.mixer.clone(), weather: s.weather.clone(),
+            meeting: s.meeting.clone(), recording: s.recording.clone(), notes_status: s.notes_status.clone(),
         }
     }
 }

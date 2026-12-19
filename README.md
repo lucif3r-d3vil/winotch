@@ -118,9 +118,29 @@ A banner when this PC, your Bluetooth headphones, mice, controllers or your phon
 <td><img src="docs/screenshots/settings-general.png" alt="Settings window, General section"></td>
 <td><img src="docs/screenshots/settings-alerts.png" alt="Settings window, Alerts and battery section"></td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+
+### 📝 Meeting mode and notes
+A countdown in the notch before calendar meetings with a Teams, Meet, Zoom or Webex link, and a reminder a minute before with **Join**, **Mute mic** and **Take notes**. Notes record your mic and the call **on this PC**, transcribe them locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) ("You" and "Others" kept apart), and, if you add your own Anthropic, OpenAI or OpenRouter API key, turn the transcript into a summary, decisions and action items. Notes are saved as Markdown in *Documents\Winotch Meetings*.
+
+</td>
+<td width="50%" valign="top">
+
+### 🎚️ Volume per app
+Controls → **Apps** lists everything playing sound, each with its icon, its own slider and a mute button: turn Discord down without touching Spotify. Click the volume pop-up to jump there.
+
+### 🌦️ Weather
+Temperature and conditions on Home for a city you type in Settings, the next hours on hover, and an optional *rain soon* banner. From [Open-Meteo](https://open-meteo.com): free, no account.
+
+### 📸 Screenshots to the shelf
+Print Screen, Win+Shift+S and Snipping Tool captures land on the shelf, ready to drag into a chat or send to your phone.
+
+</td>
+</tr>
 </table>
 
-**And also:** 📅 **calendar links**: add Google, Outlook or iCloud calendars by their private iCal address, with no sign-in (recurring events and time zones included), and Home shows what's next · 🗂️ a file shelf (drag files onto the notch, then drag them out, *Open with*, show in folder, copy, send to your phone or zip them all) · ⏱️ timer and Pomodoro focus mode · 📊 CPU, GPU, RAM and disk stats · 📷 webcam mirror · 🟢 mic and camera privacy dots · 🔗 a *Join* button for Teams, Meet, Zoom and Webex events · ⬇️ download progress · ⌨️ **Ctrl+Alt+N** to open it, scroll on the notch for volume · 🎮 hides itself in fullscreen games.
+**And also:** 📅 **calendar links**: add Google, Outlook or iCloud calendars by their private iCal address, with no sign-in (recurring events and time zones included), and Home shows what's next · 🗂️ a file shelf (drag files onto the notch, then drag them out, *Open with*, show in folder, copy, send to your phone or zip them all) · ⏱️ timer and Pomodoro focus mode · 📊 CPU, GPU, RAM and disk stats · 📷 webcam mirror · 🟢 mic and camera privacy dots · 🔗 a *Join* button for Teams, Meet, Zoom and Webex events · 🎙️ `winotch.exe notes` starts or stops meeting notes from a script or shortcut · ⬇️ download progress · ⌨️ **Ctrl+Alt+N** to open it, scroll on the notch for volume · 🎮 hides itself in fullscreen games.
 
 ## ⬇ Install
 
@@ -152,6 +172,8 @@ Winotch lives in the tray. Hover the top-centre edge of the screen (or press **C
 | Phone link | Phone | Listens on your local network (TCP/UDP 1714–1764). Windows may ask you to allow it on private networks |
 | Send copies to the phone | Phone | Sends what you copy on the PC to the paired phone |
 | Calendar links | Calendar | Downloads each calendar you add from its provider every 15 minutes |
+| Weather | Extras | Asks Open-Meteo for the forecast of the city you typed, about every 30 minutes |
+| Meeting notes by AI | Meetings | Sends the meeting transcript (text only) to the provider you pick, with your API key |
 
 ### 📱 Phone link setup
 
@@ -164,14 +186,17 @@ Winotch lives in the tray. Hover the top-centre edge of the screen (or press **C
 
 Winotch runs locally. It has no telemetry, no accounts and no cloud.
 
-- **Network:** Winotch makes only these internet requests. [lrclib.net](https://lrclib.net) receives the title and artist of the song you're playing, to fetch synced lyrics. Calendar links you add are downloaded from their provider (Google, Outlook...). GitHub is asked for the latest version only when you click *Check for updates*. The phone link talks only to devices on your local networks (private ranges and Tailscale), over TLS.
+- **Network:** Winotch makes only these internet requests. [lrclib.net](https://lrclib.net) receives the title and artist of the song you're playing, to fetch synced lyrics. Calendar links you add are downloaded from their provider (Google, Outlook...). If you turn weather on, [Open-Meteo](https://open-meteo.com) receives the name of the city you type (once) and then its coordinates. The first time you take meeting notes, the whisper.cpp engine (GitHub) and a speech model (Hugging Face) are downloaded and checked against pinned SHA-256 hashes before use. If you pick an AI provider for notes, the transcript text is sent to that provider with your key. GitHub is asked for the latest version only when you click *Check for updates*. The phone link talks only to devices on your local networks (private ranges and Tailscale), over TLS.
 - **Phone link security:** each side has a self-signed certificate. When you pair, the phone's certificate is saved, and afterwards only that exact certificate is accepted (the KDE Connect model). Unpaired devices can only ask to pair; pairing requests are rate-limited, and packet size and connection counts are capped.
 - **What a paired phone can do:** what KDE Connect allows. It can send files (saved to Downloads and marked as downloaded from the internet, so Windows warns before running them), open `http(s)` links in your browser, set your clipboard, and control media and volume. Only pair phones you own.
 - **Local data Winotch reads:** Windows' notification history (`wpndatabase.db`, read-only), media sessions, your calendar (read-only), the clipboard, and the strip of screen behind the notch (for the Glass and Frost blur). All of this stays in memory; nothing is uploaded or saved, except the file shelf list and settings.
 - **Keyboard:** a low-level keyboard hook reacts **only** to the volume and media keys, so it can replace Windows' pop-up. Other keys are never read or logged.
 - **Camera:** only while the Mirror tab is open. Frames are never saved.
+- **Meeting notes:** audio is recorded only after you click *Take notes* (a red *Taking notes* indicator stays in the notch while it runs), kept in `%LOCALAPPDATA%\Winotch\meetings` while it is transcribed, and deleted afterwards. Recording other people can require their consent where you live: tell them.
+- **API keys:** stored in `settings.json` encrypted for your Windows account (DPAPI), and sent only to the provider they belong to.
+- **Screenshots:** Winotch watches your *Pictures\Screenshots* folder. A Win+Shift+S snip that only reached the clipboard is saved there as a PNG.
 - **Claude Code:** the hooks pass session status and prompts between Claude Code and Winotch through files in `~/.claude/winotch`. Any program running under your own Windows account could write those files, as it could edit anything else you own.
-- **Stored data:** `%LOCALAPPDATA%\Winotch` holds settings, the shelf list, a small log, and the phone-link keys and paired devices.
+- **Stored data:** `%LOCALAPPDATA%\Winotch` holds settings, the shelf list, a small log, the phone-link keys and paired devices, and (once downloaded) the speech engine and model in `whisper\`.
 
 Antivirus software can flag Winotch heuristically, because it combines a keyboard hook, clipboard monitoring, screen capture and a network listener in one unsigned exe. If that happens, build it from source or report the false positive to your antivirus vendor.
 
@@ -200,6 +225,7 @@ The exe is `target\release\winotch.exe`, and it has no other runtime files (font
 - [Inter](https://github.com/rsms/inter) typeface, SIL Open Font License 1.1 ([`assets/OFL-Inter.txt`](assets/OFL-Inter.txt)).
 - Phone link speaks the [KDE Connect](https://invent.kde.org/network/kdeconnect-meta) protocol. Winotch is not affiliated with KDE.
 - Synced lyrics from [LRCLIB](https://lrclib.net).
+- Speech recognition by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT), downloaded on first use. Weather from [Open-Meteo](https://open-meteo.com) (CC BY 4.0).
 
 ## 📄 License
 
